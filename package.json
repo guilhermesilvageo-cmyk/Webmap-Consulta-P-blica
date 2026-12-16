@@ -1,0 +1,16 @@
+{
+  "name":"webmap-consulta-publica",
+  "version":"1.0.0",
+  "private":true,
+  "type":"module",
+  "engines":{"node":">=22.13.0"},
+  "scripts":{
+    "dev":"vite",
+    "build":"vite build",
+    "check":"tsc --noEmit",
+    "deploy":"npm run build && wrangler deploy && wrangler d1 migrations apply DB --remote",
+    "db:local":"wrangler d1 migrations apply DB --local"
+  },
+  "dependencies":{"drizzle-orm":"0.45.2","react":"19.2.6","react-dom":"19.2.6"},
+  "devDependencies":{"@cloudflare/workers-types":"4.20260515.1","@types/react":"19.2.14","@types/react-dom":"19.2.3","typescript":"5.9.3","vite":"8.0.13","wrangler":"4.92.0"}
+}

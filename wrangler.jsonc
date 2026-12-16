@@ -1,0 +1,12 @@
+{
+  "$schema":"node_modules/wrangler/config-schema.json",
+  "name":"webmap-consulta-publica",
+  "main":"worker/index.ts",
+  "compatibility_date":"2026-05-15",
+  "compatibility_flags":["nodejs_compat"],
+  "workers_dev":true,
+  "d1_databases":[{"binding":"DB","database_name":"webmap-consulta-publica-db","migrations_dir":"drizzle"}],
+  "r2_buckets":[{"binding":"BUCKET","bucket_name":"webmap-consulta-publica-camadas"}],
+  "assets":{"directory":"./dist","binding":"ASSETS","not_found_handling":"single-page-application","run_worker_first":["/api/*"]},
+  "observability":{"enabled":true}
+}

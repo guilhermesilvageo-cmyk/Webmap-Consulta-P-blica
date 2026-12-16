@@ -1,0 +1,1 @@
+ALTER TABLE `layers` ADD `style_json` text DEFAULT '{}' NOT NULL;
