@@ -17,7 +17,7 @@ Esta versão é independente do ChatGPT: usa React/Vite, Cloudflare Workers, D1 
    - Node.js: 22 ou superior (se necessário, variável de build NODE_VERSION=22)
 6. Execute **Save and Deploy**. O Wrangler provisiona D1 pela configuração do projeto e aplica as migrações do banco. Se faltar permissão, crie o banco `webmap-consulta-publica-db` no painel e confira o binding DB.
 7. No Worker publicado, em **Settings > Variables and Secrets**, adicione um Secret chamado `ADMIN_PASSWORD`, usando uma senha forte e exclusiva de pelo menos 16 caracteres. Não coloque a senha no GitHub. Selecione Deploy para aplicar.
-8. Abra o endereço público `workers.dev` retornado pelo painel. Use **Entrar como administrador**; crie um projeto e compartilhe o link direto **Participante**. Os participantes não precisam de conta nem senha.
+8. Na aba **Domains** do Worker, verifica que `workers.dev` está habilitado (Enable, se estiver Disabled). Abra o endereço público `workers.dev` retornado pelo painel. Use **Entrar como administrador**; crie um projeto e compartilhe o link direto **Participante**. Os participantes não precisam de conta nem senha.
 
 Se a página informar que o banco não foi inicializado, confira os logs do deploy, em especial o comando de migração D1. Caso a publicação por Git solicite autorização ou habilitação dos serviços, conclua as etapas na conta Cloudflare.
 
@@ -49,3 +49,5 @@ Crie um arquivo local `.dev.vars` contendo `ADMIN_PASSWORD` com uma senha de des
 - Código ainda em etapa de protótipo; testado com banco local. Publicação, capacidade para uma audiência com muitos participantes e acesso a partir de rede externa devem ser testados após o deploy.
 
 Na versão provisória, o D1 também armazena as camadas vetoriais em blocos de texto. Limite de 15 MB por camada; o plano gratuito possui limite de 500 MB por banco e cotas diárias. Para produção em maior escala, avalie armazenamento de objetos R2.
+
+Após alterar o Deploy command no painel, uma nova compilação precisa executar todas as migrações. O status Ready do Worker por si só confirma o código publicado, não a inicialização das tabelas.
