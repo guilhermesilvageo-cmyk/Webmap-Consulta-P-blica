@@ -2,20 +2,20 @@
 
 Aplicação WebGIS de coleta de contribuições georreferenciadas sobre os usos pretendidos da água, com projetos independentes, edição administrativa de camadas e link/QR Code público por projeto.
 
-Esta versão é independente do ChatGPT: usa React/Vite, Cloudflare Workers, D1 (dados compartilhados) e R2 (arquivos geográficos). Nenhum projeto, arquivo de cliente, senha ou dado de contribuição acompanha o repositório.
+Esta versão é independente do ChatGPT: usa React/Vite, Cloudflare Workers, D1 (dados compartilhados e camadas geográficas). Nenhum projeto, arquivo de cliente, senha ou dado de contribuição acompanha o repositório.
 
 ## Publicação pelo painel da Cloudflare (sem instalar programas)
 
 1. Entre em https://dash.cloudflare.com/ e selecione a conta que será proprietária da aplicação.
-2. Em **Storage & databases > R2 > Overview**, ative R2 se ainda não estiver habilitado. Confira a franquia e as condições de cobrança antes de ativar. R2 possui franquia gratuita, mas excedentes podem ser cobrados.
+2. Não é necessário ativar R2: as camadas são divididas em registros menores no D1.
 3. Em **Workers & Pages**, selecione **Create application** e conecte o GitHub. Autorize o repositório deste projeto.
-4. Escolha a branch `main` e o nome da aplicação `webmap-consulta-publica`.
+4. Escolha a branch `main` e o nome da aplicação `webmap-consulta-p-blica`.
 5. Configure:
    - Build command: `npm run build`
    - Deploy command: `npx wrangler deploy && npx wrangler d1 migrations apply DB --remote`
    - Root directory: a raiz do repositório
    - Node.js: 22 ou superior (se necessário, variável de build NODE_VERSION=22)
-6. Execute **Save and Deploy**. O Wrangler provisiona D1 e R2 pela configuração do projeto e aplica as migrações do banco. Se faltar permissão para provisionar recursos, crie o banco `webmap-consulta-publica-db` e o bucket `webmap-consulta-publica-camadas` no painel e confira os bindings DB e BUCKET.
+6. Execute **Save and Deploy**. O Wrangler provisiona D1 pela configuração do projeto e aplica as migrações do banco. Se faltar permissão, crie o banco `webmap-consulta-publica-db` no painel e confira o binding DB.
 7. No Worker publicado, em **Settings > Variables and Secrets**, adicione um Secret chamado `ADMIN_PASSWORD`, usando uma senha forte e exclusiva de pelo menos 16 caracteres. Não coloque a senha no GitHub. Selecione Deploy para aplicar.
 8. Abra o endereço público `workers.dev` retornado pelo painel. Use **Entrar como administrador**; crie um projeto e compartilhe o link direto **Participante**. Os participantes não precisam de conta nem senha.
 
@@ -24,7 +24,6 @@ Se a página informar que o banco não foi inicializado, confira os logs do depl
 Links oficiais:
 - Workers Builds: https://developers.cloudflare.com/workers/ci-cd/builds/
 - Secrets: https://developers.cloudflare.com/workers/configuration/secrets/
-- R2: https://developers.cloudflare.com/r2/get-started/
 - Migrações D1: https://developers.cloudflare.com/d1/reference/migrations/
 
 ## Desenvolvimento local
@@ -47,4 +46,6 @@ Crie um arquivo local `.dev.vars` contendo `ADMIN_PASSWORD` com uma senha de des
 - Os links diretos de cada projeto são públicos; não compartilhe mapas que contenham informação restrita ou pessoal. O ID do projeto é aleatório, e não há listagem pública de projetos.
 - Senhas e sessões de administração são protegidas no servidor. A senha deve ser exclusiva; a revogação dos acessos temporários está na área administrativa.
 - Não use GitHub Pages como backend: as contribuições precisam ser consolidadas entre dispositivos no D1.
-- Código ainda em etapa de protótipo; testado com banco e bucket locais. Publicação, capacidade para uma audiência com muitos participantes e acesso a partir de rede externa devem ser testados após o deploy.
+- Código ainda em etapa de protótipo; testado com banco local. Publicação, capacidade para uma audiência com muitos participantes e acesso a partir de rede externa devem ser testados após o deploy.
+
+Na versão provisória, o D1 também armazena as camadas vetoriais em blocos de texto. Limite de 15 MB por camada; o plano gratuito possui limite de 500 MB por banco e cotas diárias. Para produção em maior escala, avalie armazenamento de objetos R2.

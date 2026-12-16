@@ -1,0 +1,1 @@
+CREATE TABLE layer_chunks (layer_id TEXT NOT NULL REFERENCES layers(id) ON DELETE CASCADE, part INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(layer_id,part));
