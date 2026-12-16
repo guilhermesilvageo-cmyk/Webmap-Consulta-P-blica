@@ -11,6 +11,7 @@
     {
       "binding": "DB",
       "database_name": "webmap-consulta-publica-db",
+      "database_id": "4780b6c7-7d46-4ff3-8622-16dffafdd09a",
       "migrations_dir": "drizzle"
     }
   ],
