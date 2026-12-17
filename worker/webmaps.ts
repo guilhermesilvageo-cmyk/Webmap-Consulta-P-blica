@@ -213,6 +213,21 @@ export async function POST(request:Request,env:Env){
    const [updated]=await db.update(consultations).set({name,municipality,eventDate,allowAnonymous:b.allowAnonymous===0?0:b.allowAnonymous===1?1:c.allowAnonymous,active:b.active===0?0:b.active===1?1:c.active}).where(and(eq(consultations.id,c.id),eq(consultations.mapId,mapId))).returning();
    return json({consultation:updated});
   }
+  if(action==="set-consultation-status"||action==="delete-consultation"){
+   const c=await getConsultation(env,mapId,String(b.id||""));if(!c)return fail("Consulta pública não encontrada.",404);
+   const where=and(eq(consultations.id,c.id),eq(consultations.mapId,mapId));
+   if(action==="set-consultation-status"){
+    if(b.active!==0&&b.active!==1)return fail("Informe um estado válido para a consulta.");
+    const [updated]=await db.update(consultations).set({active:b.active}).where(where).returning();
+    if(!updated)return fail("Consulta pública não encontrada.",404);
+    return json({consultation:updated});
+   }
+   if(b.confirmed!==true)return fail("Confirme a exclusão definitiva da consulta.");
+   // Foreign-key cascades remove only the participants and points of this consultation.
+   const removed=await db.delete(consultations).where(where).returning({id:consultations.id});
+   if(!removed.length)return fail("Consulta pública não encontrada.",404);
+   return json({ok:true});
+  }
   if(action==="set-study-area"){
    if(b.layerId===null||b.layerId===""){
     await db.update(maps).set({studyAreaLayerId:null}).where(eq(maps.id,mapId));

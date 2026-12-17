@@ -53,6 +53,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  const [consultations,setConsultations]=useState<Consultation[]>([]),[selectedConsultation,setSelectedConsultation]=useState(""),[publicConsultation,setPublicConsultation]=useState<Consultation|null>(null),[participant,setParticipant]=useState<Participant|null>(null),[editingPoint,setEditingPoint]=useState<Point|null>(null),[shareConsultation,setShareConsultation]=useState("");
  const simulation=admin?"":new URLSearchParams(window.location.search).get("simular")||"";
  const [includeTests,setIncludeTests]=useState(false);
+ const [consultationBusy,setConsultationBusy]=useState(false);
  const [polygonLayerIds,setPolygonLayerIds]=useState<string[]>([]),[areaBusy,setAreaBusy]=useState(false);
  const areaCache=useRef<{id:string;area:StudyArea}|null>(null);
  const targetCache=useRef<{id:string;target:PreparedTarget}|null>(null);
@@ -100,6 +101,26 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  async function fetchConsultations(){const r=await api<{consultations:Consultation[]}>("consultations",{map:mapId});if(mounted.current)setConsultations(r.consultations);}
  async function fetchPublicConsultation(){if(!publicConsultationId)return;const r=await api<{consultation:Consultation;participant:Participant|null}>("consultation",{map:mapId,consultation:publicConsultationId,...(simulation?{simulation}:{})});if(mounted.current){setPublicConsultation(r.consultation);setParticipant(r.participant);}}
  function selectConsultation(id:string){setSelectedConsultation(id);setFilter("");cancel();}
+ async function toggleConsultation(c:Consultation){
+  setConsultationBusy(true);setError("");
+  try{
+   const {consultation:updated}=await post<{consultation:Consultation}>("set-consultation-status",{mapId,id:c.id,active:c.active?0:1});
+   setConsultations(prev=>prev.map(item=>item.id===c.id?{...item,active:updated.active}:item));
+   notify(updated.active?"Consulta reaberta.":"Consulta encerrada.");
+  }catch(e){fail(e)}finally{setConsultationBusy(false)}
+ }
+ async function deleteConsultation(c:Consultation){
+  if(!confirm("Excluir definitivamente a consulta “"+c.name+"” ("+c.municipality+" · "+formatDate(c.eventDate)+")? Isso apagará todos os participantes e pontos desta consulta, inclusive simulações, e invalidará seu QR Code. Esta ação não poderá ser desfeita. Exporte os resultados antes, se necessário."))return false;
+  setConsultationBusy(true);setError("");
+  try{
+   await post("delete-consultation",{mapId,id:c.id,confirmed:true});
+   setConsultations(prev=>prev.filter(item=>item.id!==c.id));
+   setPoints(prev=>prev.filter(p=>p.consultationId!==c.id));
+   if(selectedConsultation===c.id)selectConsultation("");
+   if(shareConsultation===c.id){setShareConsultation("");setModal(null)}
+   notify("Consulta excluída.");return true;
+  }catch(e){fail(e);return false}finally{setConsultationBusy(false)}
+ }
  function showConsultationQR(id:string){selectConsultation(id);setShareConsultation(id);openModal("share");}
  function simulateParticipant(id:string){setIncludeTests(true);window.open("/mapa/"+mapId+"/consulta/"+id+"?simular="+crypto.randomUUID(),"_blank","noopener");}
  function onIdentityChange(p:Participant|null){setParticipant(p);cancel();fetchPoints().catch(fail);}
@@ -108,7 +129,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
   mounted.current=true;let alive=true;
   fetchProject().catch(e=>{if(alive)setFatal(e.message)});fetchPoints().catch(fail);
   if(admin)fetchConsultations().catch(fail);else if(publicConsultationId)fetchPublicConsultation().catch(e=>{if(alive)setFatal(e.message)});
-  const poll=setInterval(()=>{fetchPoints().catch(()=>{});if(admin)fetchConsultations().catch(()=>{});else{fetchProject().catch(()=>{});if(publicConsultationId)fetchPublicConsultation().catch(()=>{});}},5000);
+  const poll=setInterval(()=>{fetchPoints().catch(()=>{});if(admin)fetchConsultations().catch(()=>{});else{fetchProject().catch(()=>{});if(publicConsultationId)fetchPublicConsultation().catch(e=>{if(alive&&e.status===404)setFatal(e.message)});}},5000);
   return ()=>{alive=false;mounted.current=false;clearInterval(poll);clearTimeout(timer.current)};
  },[mapId,admin,publicConsultationId]);
  useEffect(()=>{addingRef.current=adding;activeRef.current=canContribute;if(container.current)container.current.classList.toggle("drawing",adding)},[adding,canContribute]);
@@ -271,7 +292,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
   </div></header>
   <div className="workarea">
    <aside className="sidebar">
-    {admin?<><div className="sidebar-top"><label className="consultation-filter">Consulta em exibição<select value={selectedConsultation} onChange={e=>selectConsultation(e.target.value)}><option value="">Todas as consultas</option>{consultations.map(c=><option value={c.id} key={c.id}>{c.name} · {c.municipality} · {formatDate(c.eventDate)}</option>)}{points.some(p=>!p.consultationId)&&<option value="legacy">Pontos anteriores (sem consulta)</option>}</select></label>{selected&&<div className="statusline"><span className={selected.active?"status open":"status closed"}>{selected.active?"Consulta aberta":"Consulta encerrada"}</span></div>}<div className="stats"><div><strong>{layers.length}</strong><span>Camadas</span></div><div><strong>{visiblePoints.length}</strong><span>Contribuições</span></div></div></div><div className="tabs"><button className={tab==="consultations"?"selected":""} onClick={()=>setTab("consultations")}>Consultas</button><button className={tab==="layers"?"selected":""} onClick={()=>setTab("layers")}>Camadas</button><button className={tab==="config"?"selected":""} onClick={()=>setTab("config")}>Restrições</button><button className={tab==="points"?"selected":""} onClick={()=>setTab("points")}>Resultados</button></div></>:<div className="participant-intro"><h2>{publicConsultation?.name||"Visualização do projeto"}</h2>{publicConsultation&&<p><strong>{publicConsultation.municipality} · {formatDate(publicConsultation.eventDate)}</strong></p>}{project.description&&<p>{project.description}</p>}{simulation&&<div className="notice"><strong>Simulação</strong> · Os pontos de teste não fazem parte dos resultados reais.</div>}{joined&&<p>Escolha um tipo de uso e marque o local no mapa.</p>}{project.studyAreaLayerId&&publicConsultation&&<p>Os pontos devem ficar dentro da área de estudo.</p>}{project.targetLayerId&&project.targetDistanceM!=null&&publicConsultation&&<p>Distância máxima de {project.targetDistanceM.toLocaleString("pt-BR")} m até {layers.find(l=>l.id===project.targetLayerId)?.name||"a camada-alvo"}.</p>}{!publicConsultation&&<p>Use o QR Code de uma consulta pública para participar.</p>}{publicConsultation&&!active&&<div className="notice">Esta consulta está encerrada.</div>}</div>}
+    {admin?<><div className="sidebar-top"><label className="consultation-filter">Consulta em exibição<select value={selectedConsultation} onChange={e=>selectConsultation(e.target.value)}><option value="">Todas as consultas</option>{consultations.map(c=><option value={c.id} key={c.id}>{c.name} · {c.municipality} · {formatDate(c.eventDate)}</option>)}{points.some(p=>!p.consultationId)&&<option value="legacy">Pontos anteriores (sem consulta)</option>}</select></label>{selected&&<div className="statusline"><span className={selected.active?"status open":"status closed"}>{selected.active?"Consulta aberta":"Consulta encerrada"}</span><button className="textbutton" disabled={consultationBusy} onClick={()=>toggleConsultation(selected)}>{selected.active?"Encerrar consulta":"Reabrir consulta"}</button></div>}<div className="stats"><div><strong>{layers.length}</strong><span>Camadas</span></div><div><strong>{visiblePoints.length}</strong><span>Contribuições</span></div></div></div><div className="tabs"><button className={tab==="consultations"?"selected":""} onClick={()=>setTab("consultations")}>Consultas</button><button className={tab==="layers"?"selected":""} onClick={()=>setTab("layers")}>Camadas</button><button className={tab==="config"?"selected":""} onClick={()=>setTab("config")}>Restrições</button><button className={tab==="points"?"selected":""} onClick={()=>setTab("points")}>Resultados</button></div></>:<div className="participant-intro"><h2>{publicConsultation?.name||"Visualização do projeto"}</h2>{publicConsultation&&<p><strong>{publicConsultation.municipality} · {formatDate(publicConsultation.eventDate)}</strong></p>}{project.description&&<p>{project.description}</p>}{simulation&&<div className="notice"><strong>Simulação</strong> · Os pontos de teste não fazem parte dos resultados reais.</div>}{joined&&<p>Escolha um tipo de uso e marque o local no mapa.</p>}{project.studyAreaLayerId&&publicConsultation&&<p>Os pontos devem ficar dentro da área de estudo.</p>}{project.targetLayerId&&project.targetDistanceM!=null&&publicConsultation&&<p>Distância máxima de {project.targetDistanceM.toLocaleString("pt-BR")} m até {layers.find(l=>l.id===project.targetLayerId)?.name||"a camada-alvo"}.</p>}{!publicConsultation&&<p>Use o QR Code de uma consulta pública para participar.</p>}{publicConsultation&&!active&&<div className="notice">Esta consulta está encerrada.</div>}</div>}
     <div className="sidecontent">
       {admin&&tab==="config"&&<section className="spatial-settings">
        <div className="sectionhead"><h3>Restrições da participação</h3></div>
@@ -284,7 +305,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
        </form>
        <p className="muted">Os dois limites são independentes e valem para todas as consultas do projeto.</p>
       </section>}
-      {admin&&tab==="consultations"&&<ConsultationManager mapId={mapId} consultations={consultations} selected={selectedConsultation} onSelect={selectConsultation} onChange={fetchConsultations} onShare={showConsultationQR} onSimulate={simulateParticipant}/>}
+      {admin&&tab==="consultations"&&<ConsultationManager mapId={mapId} consultations={consultations} selected={selectedConsultation} onSelect={selectConsultation} onChange={fetchConsultations} onShare={showConsultationQR} onSimulate={simulateParticipant} onToggle={toggleConsultation} onDelete={deleteConsultation} actionBusy={consultationBusy}/>}
       {!admin&&publicConsultation&&<ParticipantIdentity mapId={mapId} consultationId={publicConsultation.id} participant={participant} active={active} allowAnonymous={!!publicConsultation.allowAnonymous} simulation={simulation} onChange={onIdentityChange}/>}
       {((admin&&tab==="points")||!admin)&&<section className="contribute">
         {canContribute&&<section className="contribution-categories"><div className="sectionhead"><h3>{editingPoint?"Alterar tipo de uso":"Selecione o tipo de uso"}</h3>{category&&<button className="textbutton" onClick={cancel} disabled={busy}>Cancelar</button>}</div>
