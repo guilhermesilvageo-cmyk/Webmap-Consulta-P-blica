@@ -12,8 +12,7 @@ export async function getConsultation(env:Env,mapId:string,consultationId:string
  if(!uuid(consultationId))return null;
  return (await getDb(env).select().from(consultations).where(and(eq(consultations.id,consultationId),eq(consultations.mapId,mapId))).limit(1))[0]??null;
 }
-const cookieName=(consultationId:string)=>"__Host-webmap_participant_"+consultationId;
-export const normalizeCode=(v:unknown)=>typeof v==="string"?v.replace(/[\s-]/g,"").toLowerCase():"";
+const cookieName=(consultationId:string,simulation="")=>"__Host-webmap_participant_"+consultationId+(simulation?"_"+simulation:"");
 export async function tokenHash(token:string){
  const data=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
  return Array.from(new Uint8Array(data),v=>v.toString(16).padStart(2,"0")).join("");
@@ -21,11 +20,11 @@ export async function tokenHash(token:string){
 export function generateCode(){
  return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
 }
-export function participantCookie(consultationId:string,token:string){
- return cookieName(consultationId)+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+(token?60*60*24*30:0);
+export function participantCookie(consultationId:string,token:string,simulation=""){
+ return cookieName(consultationId,simulation)+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+(token?60*60*24*30:0);
 }
-export function readCode(request:Request,consultationId:string){
- const prefix=cookieName(consultationId)+"=";
+export function readCode(request:Request,consultationId:string,simulation=""){
+ const prefix=cookieName(consultationId,simulation)+"=";
  const v=request.headers.get("Cookie")?.split(";").map(s=>s.trim()).find(s=>s.startsWith(prefix))?.slice(prefix.length);
  return v&&/^[a-f0-9]{32}$/.test(v)?v:null;
 }
@@ -33,8 +32,9 @@ export async function findParticipant(env:Env,consultationId:string,code:string)
  if(!/^[a-f0-9]{32}$/.test(code))return null;
  return (await getDb(env).select().from(participants).where(and(eq(participants.consultationId,consultationId),eq(participants.tokenHash,await tokenHash(code)))).limit(1))[0]??null;
 }
-export async function readParticipant(request:Request,env:Env,consultationId:string){
- const code=readCode(request,consultationId);
- return code?findParticipant(env,consultationId,code):null;
+export async function readParticipant(request:Request,env:Env,consultationId:string,simulation=""){
+ const code=readCode(request,consultationId,simulation);
+ const p=code?await findParticipant(env,consultationId,code):null;
+ return p&&!!p.isTest===!!simulation?p:null;
 }
 export function safeParticipant(p:typeof participants.$inferSelect){return {id:p.id,name:p.name,organization:p.organization}}

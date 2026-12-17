@@ -52,9 +52,10 @@ Na versão provisória, o D1 também armazena as camadas vetoriais em blocos de 
 
 Após alterar o Deploy command no painel, uma nova compilação precisa executar todas as migrações. O status Ready do Worker por si só confirma o código publicado, não a inicialização das tabelas.
 
-## Consultas públicas e identificação individual
-
-- Dentro de cada WebMap (bacia), a aba **Consultas** permite cadastrar uma consulta com nome, município e data. Cada consulta tem QR Code e endereço próprio, independentes da consulta selecionada no editor. O link geral do projeto permanece de visualização; não aceita novos pontos sem uma consulta específica.
-- Cada participante cadastra nome e órgão (ou participação individual). Um código aleatório, apresentado uma única vez ao criar o cadastro, permite recuperar o acesso em outro aparelho; guarde-o em local seguro. A identificação é mantida no navegador via cookie seguro. Apenas o autor pode editar, mover ou excluir seus pontos durante a coleta aberta. Os demais pontos aparecem em cinza; nome, órgão e ID não são enviados às telas públicas. O administrador vê os pontos por categoria e pode encerrar ou reabrir cada consulta.
-- Na aba **Pontos**, selecione a consulta ou "Todas as consultas". A exportação CSV/GeoJSON inclui consulta_id, consulta, municipio, data_consulta, participante_id, participante_nome, orgao e atualizado_utc. As contribuições anteriores permanecem com os novos campos vazios. O cadastro de identificação não é autenticação institucional nem valida a identidade civil declarada.
-- A migração `0006_consultations.sql` adiciona tabelas e colunas sem remover registros. Antes de uma audiência, confirme a execução da migração e teste o QR Code em dois dispositivos, inclusive a recuperação e a exportação.
+## Consultas públicas e participação
+- A aba **Consultas** permite cadastrar nome, município, data e definir se a consulta aceita participação anônima. Cada consulta possui o próprio QR Code. O link geral do projeto permanece apenas para visualização.
+- Participantes informam nome e órgão ou escolhem **Não quero me identificar**, se permitido pelo administrador. Não há senha, cadastro de conta nem código de recuperação. O navegador recebe uma identidade técnica aleatória em cookie seguro; cada pessoa só modifica seus próprios pontos naquele navegador. Nova participação ou saída do aparelho não permite recuperar a identidade anterior. Nome e órgão ficam disponíveis somente à administração.
+- Depois de participar, basta selecionar a categoria, marcar o local e salvar o ponto. Outros pontos aparecem em cinza.
+- O editor possui **Simular participante**. Cada clique usa um contexto independente, protegido pelo acesso administrativo. Os pontos de simulação são separados dos resultados reais; no editor, marque "Incluir pontos de simulação" para visualizá-los/exportá-los com o campo simulacao=1.
+- CSV e GeoJSON incluem consulta_id, consulta, municipio, data_consulta, participante_id, participante_nome, orgao, atualizado_utc e simulacao. A identificação anônima tem um ID técnico sem nome/órgão. Registros anteriores permanecem com os novos campos vazios.
+- As migrações 0006 e 0007 adicionam tabelas e colunas sem excluir registros. Confirme a execução antes de usar em audiência.

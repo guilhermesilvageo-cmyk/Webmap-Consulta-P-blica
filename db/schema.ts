@@ -34,6 +34,7 @@ export const consultations=sqliteTable("consultations",{
  name:text("name").notNull(),
  municipality:text("municipality").notNull(),
  eventDate:text("event_date").notNull(),
+ allowAnonymous:integer("allow_anonymous").notNull().default(1),
  active:integer("active").notNull().default(1),
  createdAt:text("created_at").notNull(),
 },t=>[index("consultations_map").on(t.mapId)]);
@@ -43,6 +44,7 @@ export const participants=sqliteTable("participants",{
  name:text("name").notNull(),
  organization:text("organization").notNull(),
  tokenHash:text("token_hash").notNull().unique(),
+ isTest:integer("is_test").notNull().default(0),
  createdAt:text("created_at").notNull(),
 },t=>[index("participants_consultation").on(t.consultationId)]);
 export const points = sqliteTable("points", {

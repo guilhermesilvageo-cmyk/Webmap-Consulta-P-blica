@@ -1,8 +1,8 @@
 import type { Env } from "./env";
-import { eq, and, asc, desc, sql } from "drizzle-orm";
+import { eq, and, or, asc, desc, sql, isNull } from "drizzle-orm";
 import { getDb } from "../db";
 import { maps, layers, points, consultations, participants } from "../db/schema";
-import { getConsultation, readParticipant, findParticipant, safeParticipant, generateCode, normalizeCode, tokenHash, participantCookie, boundedText, validDate } from "./consultations";
+import { getConsultation, readParticipant, safeParticipant, generateCode, tokenHash, participantCookie, boundedText, validDate, uuid } from "./consultations";
 import { getOperator } from "./auth";
 import { categoryInfo } from "../src/categories";
 import { normalizeStyle } from "../src/layer-style";
@@ -43,7 +43,7 @@ export async function GET(request:Request,env:Env){
   if(action==="list"){
    const user=await getOperator(request,env); if(!user)return fail("Entre para gerenciar seus WebMaps.",401);
    const records=await db.select().from(maps).where(eq(maps.owner,user.userId)).orderBy(desc(maps.createdAt));
-   const result=await Promise.all(records.map(async m=>({...safeMap(m),pointCount:(await db.select({n:sql<number>`count(*)`}).from(points).where(eq(points.mapId,m.id)))[0].n,layerCount:(await db.select({n:sql<number>`count(*)`}).from(layers).where(eq(layers.mapId,m.id)))[0].n})));
+   const result=await Promise.all(records.map(async m=>({...safeMap(m),pointCount:(await db.select({n:sql<number>`count(*)`}).from(points).leftJoin(participants,eq(points.participantId,participants.id)).where(and(eq(points.mapId,m.id),or(isNull(participants.isTest),eq(participants.isTest,0)))))[0].n,layerCount:(await db.select({n:sql<number>`count(*)`}).from(layers).where(eq(layers.mapId,m.id)))[0].n})));
    return json({projects:result});
   }
   const map=await getMap(env,mapId); if(!map)return fail("WebMap não encontrado.",404);
@@ -54,13 +54,15 @@ export async function GET(request:Request,env:Env){
   if(action==="consultations"){
    if(!await ownerMap(request,env,mapId))return fail("Acesso administrativo necessário.",403);
    const rows=await db.select().from(consultations).where(eq(consultations.mapId,mapId)).orderBy(desc(consultations.eventDate),desc(consultations.createdAt));
-   const result=await Promise.all(rows.map(async c=>({...c,pointCount:(await db.select({n:sql<number>`count(*)`}).from(points).where(eq(points.consultationId,c.id)))[0].n,participantCount:(await db.select({n:sql<number>`count(*)`}).from(participants).where(eq(participants.consultationId,c.id)))[0].n})));
+   const result=await Promise.all(rows.map(async c=>({...c,pointCount:(await db.select({n:sql<number>`count(*)`}).from(points).leftJoin(participants,eq(points.participantId,participants.id)).where(and(eq(points.consultationId,c.id),or(isNull(participants.isTest),eq(participants.isTest,0)))))[0].n,participantCount:(await db.select({n:sql<number>`count(*)`}).from(participants).where(and(eq(participants.consultationId,c.id),eq(participants.isTest,0))))[0].n,testPointCount:(await db.select({n:sql<number>`count(*)`}).from(points).innerJoin(participants,eq(points.participantId,participants.id)).where(and(eq(points.consultationId,c.id),eq(participants.isTest,1))))[0].n})));
    return json({consultations:result});
   }
   const consultationId=u.searchParams.get("consultation")||"";
+  const simulation=u.searchParams.get("simulation")||"";
+  if(simulation&&(!uuid(simulation)||!await ownerMap(request,env,mapId)))return fail("Simulação disponível apenas no editor.",403);
   if(action==="consultation"){
    const c=await getConsultation(env,mapId,consultationId);if(!c)return fail("Consulta pública não encontrada.",404);
-   const p=await readParticipant(request,env,c.id);
+   const p=await readParticipant(request,env,c.id,simulation);
    return json({consultation:c,participant:p?safeParticipant(p):null});
   }
   if(action==="points"){
@@ -70,11 +72,11 @@ export async function GET(request:Request,env:Env){
    if(!isAdmin&&consultationId==="legacy")return fail("Consulta pública não encontrada.",404);
    const where=consultationId==="legacy"?and(eq(points.mapId,mapId),sql`${points.consultationId} IS NULL`):consultationId?and(eq(points.mapId,mapId),eq(points.consultationId,consultationId)):eq(points.mapId,mapId);
    if(isAdmin){
-    const rows=await db.select({point:points,consultationName:consultations.name,municipality:consultations.municipality,eventDate:consultations.eventDate,participantName:participants.name,organization:participants.organization}).from(points).leftJoin(consultations,eq(points.consultationId,consultations.id)).leftJoin(participants,eq(points.participantId,participants.id)).where(where).orderBy(desc(points.createdAt));
-    return json({points:rows.map(({point,...details})=>({...point,...details}))});
+    const rows=await db.select({point:points,consultationName:consultations.name,municipality:consultations.municipality,eventDate:consultations.eventDate,participantName:participants.name,organization:participants.organization,isTest:participants.isTest}).from(points).leftJoin(consultations,eq(points.consultationId,consultations.id)).leftJoin(participants,eq(points.participantId,participants.id)).where(where).orderBy(desc(points.createdAt));
+    return json({points:rows.map(({point,...details})=>({...point,...details,isTest:!!details.isTest}))});
    }
-   const p=consultationId?await readParticipant(request,env,consultationId):null;
-   const rows=await db.select({id:points.id,mapId:points.mapId,lat:points.lat,lng:points.lng,category:points.category,createdAt:points.createdAt,updatedAt:points.updatedAt,participantId:points.participantId}).from(points).where(where).orderBy(desc(points.createdAt));
+   const p=consultationId?await readParticipant(request,env,consultationId,simulation):null;
+   const rows=await db.select({id:points.id,mapId:points.mapId,lat:points.lat,lng:points.lng,category:points.category,createdAt:points.createdAt,updatedAt:points.updatedAt,participantId:points.participantId}).from(points).leftJoin(participants,eq(points.participantId,participants.id)).where(simulation?where:and(where,or(isNull(participants.isTest),eq(participants.isTest,0)))).orderBy(desc(points.createdAt));
    return json({points:rows.map(({participantId,...point})=>({...point,mine:!!p&&participantId===p.id}))});
   }
   if(action==="layer"){
@@ -105,36 +107,41 @@ export async function POST(request:Request,env:Env){
    const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1};
    await db.insert(maps).values(m);return json({project:safeMap(m)});
   }
-  if(["participant-register","participant-recover","participant-logout","add-point","edit-own-point","delete-own-point"].includes(action)){
+  if(["participant-join","participant-leave","add-point","edit-own-point","delete-own-point"].includes(action)){
    const map=await getMap(env,mapId);if(!map)return fail("WebMap não encontrado.",404);
    const c=await getConsultation(env,mapId,String(b.consultationId||""));if(!c)return fail("Use o QR Code da consulta pública.",404);
-   if(action==="participant-logout")return json({ok:true},200,participantCookie(c.id,""));
-   if(action==="participant-recover"){
-    const code=normalizeCode(b.code), participant=await findParticipant(env,c.id,code);
-    if(!participant)return fail("Código de recuperação inválido para esta consulta.",401);
-    return json({participant:safeParticipant(participant)},200,participantCookie(c.id,code));
-   }
+   const simulation=typeof b.simulation==="string"?b.simulation:"";
+   if(simulation&&(!uuid(simulation)||!await ownerMap(request,env,mapId)))return fail("Simulação disponível apenas no editor.",403);
+   if(action==="participant-leave")return json({ok:true},200,participantCookie(c.id,"",simulation));
    if(!map.active||!c.active)return fail("A coleta desta consulta está encerrada.",403);
-   if(action==="participant-register"){
-    const existing=await readParticipant(request,env,c.id);if(existing)return json({participant:safeParticipant(existing)});
-    const name=boundedText(b.name,150),organization=boundedText(b.organization,180);
-    if(!name||!organization)return fail("Informe o nome e o órgão ou indique participação individual.");
-    const code=generateCode(),p={id:id(),consultationId:c.id,name,organization,tokenHash:await tokenHash(code),createdAt:now()};
-    await db.insert(participants).values(p);
-    return json({participant:safeParticipant(p),recoveryCode:code},201,participantCookie(c.id,code));
-   }
-   const participant=await readParticipant(request,env,c.id);
-   const admin=action==="add-point"&&b.view==="admin"&&!!await ownerMap(request,env,mapId);
-   if(!participant&&!admin)return fail("Identifique-se para contribuir nesta consulta.",401);
+   let participant=await readParticipant(request,env,c.id,simulation);
+   
+   const admin=action==="add-point"&&b.view==="admin"&&!simulation&&!!await ownerMap(request,env,mapId);
    const valid=categoryInfo(b.category)&&finite(b.lat,-90,90)&&finite(b.lng,-180,180);
+   if(action==="add-point"&&!valid)return fail("Selecione uma categoria e uma localização válidas.");
+   if(action==="participant-join"){
+    const anonymous=b.anonymous===true;
+    if(anonymous&&!c.allowAnonymous)return fail("Esta consulta exige identificação.");
+    const name=anonymous?"":boundedText(b.name,150),organization=anonymous?"":boundedText(b.organization,180);
+    if(!anonymous&&(!name||!organization))return fail("Informe nome e órgão ou participação individual.");
+    if(participant){
+     const [updated]=await db.update(participants).set({name,organization}).where(eq(participants.id,participant.id)).returning();
+     return json({participant:safeParticipant(updated)});
+    }
+    const code=generateCode();
+    const p={id:id(),consultationId:c.id,name,organization,tokenHash:await tokenHash(code),createdAt:now(),isTest:simulation?1:0};
+    await db.insert(participants).values(p);
+    return json({participant:safeParticipant(p)},201,participantCookie(c.id,code,simulation));
+   }
+   if(!participant&&!admin)return fail("Clique em Participar para iniciar.",401);
+   if(!admin&&!c.allowAnonymous&&(!participant?.name||!participant?.organization))return fail("Esta consulta exige identificação.",403);
    if(action==="add-point"){
-    if(!valid)return fail("Selecione uma categoria e uma localização válidas.");
     const p={id:id(),mapId,consultationId:c.id,participantId:admin?null:participant!.id,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
     await db.insert(points).values(p);
     const {participantId,...publicPoint}=p;
-    return json({point:admin?{...p,consultationName:c.name,municipality:c.municipality,eventDate:c.eventDate}: {...publicPoint,mine:true}},201);
+    return json(admin?{point:{...p,consultationName:c.name,municipality:c.municipality,eventDate:c.eventDate}}:{point:{...publicPoint,mine:true},participant:safeParticipant(participant!)},201);
    }
-   if(!participant)return fail("Identifique-se para editar seus pontos.",401);
+   if(!participant)return fail("Apenas o navegador que criou o ponto pode alterá-lo.",403);
    const where=and(eq(points.mapId,mapId),eq(points.consultationId,c.id),eq(points.participantId,participant.id),eq(points.id,String(b.id||"")));
    if(action==="delete-own-point"){
     const result=await db.delete(points).where(where).returning({id:points.id});
@@ -152,11 +159,11 @@ export async function POST(request:Request,env:Env){
    const name=boundedText(b.name,100),municipality=boundedText(b.municipality,120),eventDate=b.eventDate;
    if(!name||!municipality||!validDate(eventDate))return fail("Informe o nome, município e uma data válida.");
    if(action==="create-consultation"){
-    const c={id:id(),mapId,name,municipality,eventDate,active:1,createdAt:now()};
+    const c={id:id(),mapId,name,municipality,eventDate,allowAnonymous:b.allowAnonymous===0?0:1,active:1,createdAt:now()};
     await db.insert(consultations).values(c);return json({consultation:c},201);
    }
    const c=await getConsultation(env,mapId,String(b.id||""));if(!c)return fail("Consulta pública não encontrada.",404);
-   const [updated]=await db.update(consultations).set({name,municipality,eventDate,active:b.active===0?0:b.active===1?1:c.active}).where(and(eq(consultations.id,c.id),eq(consultations.mapId,mapId))).returning();
+   const [updated]=await db.update(consultations).set({name,municipality,eventDate,allowAnonymous:b.allowAnonymous===0?0:b.allowAnonymous===1?1:c.allowAnonymous,active:b.active===0?0:b.active===1?1:c.active}).where(and(eq(consultations.id,c.id),eq(consultations.mapId,mapId))).returning();
    return json({consultation:updated});
   }
   if(action==="update"){
