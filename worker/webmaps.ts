@@ -5,7 +5,8 @@ import { maps, layers, points, consultations, participants } from "../db/schema"
 import { getConsultation, readParticipant, safeParticipant, generateCode, tokenHash, participantCookie, boundedText, validDate, uuid } from "./consultations";
 import { getOperator } from "./auth";
 import { categoryInfo } from "../src/categories";
-import { hasParticipantIdentity, INDIVIDUAL_ORGANIZATION } from "../src/participant-identity";
+import { hasParticipantIdentity } from "../src/participant-identity";
+import { prepareStudyArea, studyAreaCovers, OUTSIDE_STUDY_AREA, STUDY_AREA_UNAVAILABLE, type StudyArea } from "../src/study-area";
 import { normalizeStyle } from "../src/layer-style";
 import { isCompleteOrder } from "../src/layer-order";
 
@@ -23,6 +24,27 @@ async function getMap(env:Env,mapId:string){return (await getDb(env).select().fr
 async function ownerMap(request:Request,env:Env,mapId:string){const user=await getOperator(request,env);const map=await getMap(env,mapId);return user&&map?.owner===user.userId?map:null}
 async function orderedLayers(env:Env,mapId:string){return getDb(env).select().from(layers).where(eq(layers.mapId,mapId)).orderBy(asc(layers.sortOrder),desc(layers.createdAt),asc(layers.id));}
 async function getLayer(env:Env,mapId:string,layerId:string){return (await getDb(env).select().from(layers).where(and(eq(layers.id,layerId),eq(layers.mapId,mapId))).limit(1))[0]}
+async function readLayerContent(env:Env,layerId:string){
+ const segments:string[]=[];
+ // Page reads to remain within D1 response-size limits.
+ for(let offset=0;offset<40;offset+=4){
+  const r=await env.DB.prepare("SELECT data FROM layer_chunks WHERE layer_id=? AND part>=? ORDER BY part LIMIT 4").bind(layerId,offset).all<{data:string}>();
+  segments.push(...r.results.map(row=>row.data));
+  if(r.results.length<4)break;
+ }
+ return segments.join("");
+}
+// Vector geometry is immutable. Cache only the last compiled area in this isolate.
+let cachedArea:{mapId:string;layerId:string;area:StudyArea}|null=null;
+async function loadStudyArea(env:Env,mapId:string,layerId:string){
+ if(cachedArea?.mapId===mapId&&cachedArea.layerId===layerId)return cachedArea.area;
+ const l=await getLayer(env,mapId,layerId);
+ if(!l||l.kind!=="vector")return null;
+ const content=await readLayerContent(env,layerId);if(!content)return null;
+ const area=prepareStudyArea(JSON.parse(content));
+ if(area)cachedArea={mapId,layerId,area};
+ return area;
+}
 function validCoords(value:any,depth=0):boolean{
  if(depth>6||!Array.isArray(value)||value.length===0)return false;
  if(typeof value[0]==="number")return value.length>=2&&finite(value[0],-180,180)&&finite(value[1],-90,90);
@@ -82,15 +104,9 @@ export async function GET(request:Request,env:Env){
   }
   if(action==="layer"){
    const layer=await getLayer(env,mapId,u.searchParams.get("id")||""); if(!layer||layer.kind!=="vector")return fail("Camada não encontrada.",404);
-   const segments:string[]=[];
-   // Page the reads to stay comfortably below D1 response-size limits.
-   for(let offset=0;offset<40;offset+=4){
-    const r=await env.DB.prepare("SELECT data FROM layer_chunks WHERE layer_id=? AND part>=? ORDER BY part LIMIT 4").bind(layer.id,offset).all<{data:string}>();
-    segments.push(...r.results.map(row=>row.data));
-    if(r.results.length<4)break;
-   }
-   if(!segments.length)return fail("Arquivo não encontrado.",404);
-   return new Response(segments.join(""),{headers:{"Content-Type":"application/geo+json","Cache-Control":"no-store"}});
+   const content=await readLayerContent(env,layer.id);
+   if(!content)return fail("Arquivo não encontrado.",404);
+   return new Response(content,{headers:{"Content-Type":"application/geo+json","Cache-Control":"no-store"}});
   }
   return fail("Operação inválida.");
  }catch(e){console.error(e);return fail("Não foi possível consultar os dados.",500)}
@@ -105,7 +121,7 @@ export async function POST(request:Request,env:Env){
   if(action==="create"){
    const user=await getOperator(request,env);if(!user)return fail("É necessário entrar para criar WebMaps.",401);
    if(!title(b.name))return fail("Informe o nome do WebMap.");
-   const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1};
+   const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1,studyAreaLayerId:null};
    await db.insert(maps).values(m);return json({project:safeMap(m)});
   }
   if(["participant-join","add-point","edit-own-point","delete-own-point"].includes(action)){
@@ -123,13 +139,12 @@ export async function POST(request:Request,env:Env){
     const anonymous=b.anonymous===true;
     if(anonymous&&!c.allowAnonymous)return fail("Esta consulta exige identificação.");
     // Keep the legacy name+organization payload valid during rollout.
-    const individual=b.individual===true, organizational=b.individual===false;
-    const name=anonymous||organizational?"":boundedText(b.name,150);
-    const organization=anonymous?"":individual?INDIVIDUAL_ORGANIZATION:boundedText(b.organization,180);
+    const individual=b.individual!==false;
+    const name=anonymous?"":boundedText(b.name,150);
+    const organization=anonymous?"":boundedText(b.organization,180);
     if(!anonymous){
      if(individual&&!name)return fail("Informe o nome.");
-     if(organizational&&(!organization||organization===INDIVIDUAL_ORGANIZATION))return fail("Informe o órgão ou instituição.");
-     if(!individual&&!organizational&&(!name||!organization))return fail("Informe a identificação da participação.");
+     if(!organization)return fail("Informe a organização.");
     }
     if(participant){
      const [updated]=await db.update(participants).set({name,organization}).where(eq(participants.id,participant.id)).returning();
@@ -142,6 +157,12 @@ export async function POST(request:Request,env:Env){
    }
    if(!participant&&!admin)return fail("Clique em Participar para iniciar.",401);
    if(!admin&&!c.allowAnonymous&&!hasParticipantIdentity(participant))return fail("Esta consulta exige identificação.",403);
+   if(!admin&&map.studyAreaLayerId&&(action==="add-point"||action==="edit-own-point")){
+    if(!valid)return fail("Selecione uma categoria e uma localização válidas.");
+    const area=await loadStudyArea(env,mapId,map.studyAreaLayerId);
+    if(!area)return fail(STUDY_AREA_UNAVAILABLE,503);
+    if(!studyAreaCovers(area,b.lng,b.lat))return fail(OUTSIDE_STUDY_AREA,422);
+   }
    if(action==="add-point"){
     const p={id:id(),mapId,consultationId:c.id,participantId:admin?null:participant!.id,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
     await db.insert(points).values(p);
@@ -172,6 +193,18 @@ export async function POST(request:Request,env:Env){
    const c=await getConsultation(env,mapId,String(b.id||""));if(!c)return fail("Consulta pública não encontrada.",404);
    const [updated]=await db.update(consultations).set({name,municipality,eventDate,allowAnonymous:b.allowAnonymous===0?0:b.allowAnonymous===1?1:c.allowAnonymous,active:b.active===0?0:b.active===1?1:c.active}).where(and(eq(consultations.id,c.id),eq(consultations.mapId,mapId))).returning();
    return json({consultation:updated});
+  }
+  if(action==="set-study-area"){
+   if(b.layerId===null||b.layerId===""){
+    await db.update(maps).set({studyAreaLayerId:null}).where(eq(maps.id,mapId));
+   }else{
+    if(!uuid(b.layerId))return fail("Selecione uma camada de polígonos.");
+    const area=await loadStudyArea(env,mapId,b.layerId);
+    if(!area)return fail("A área de estudo deve ser uma camada vetorial com polígonos ou multipolígonos válidos.");
+    const result=await db.update(maps).set({studyAreaLayerId:b.layerId}).where(and(eq(maps.id,mapId),sql`EXISTS (SELECT 1 FROM layers WHERE id=${b.layerId} AND map_id=${mapId})`)).returning({id:maps.id});
+    if(!result.length)return fail("Camada indisponível. Atualize o WebMap.",409);
+   }
+   return json({project:safeMap((await getMap(env,mapId))!)});
   }
   if(action==="update"){
    const changes:Partial<typeof maps.$inferInsert>={};
@@ -232,7 +265,10 @@ export async function POST(request:Request,env:Env){
   }
   if(action==="delete-layer"){
    const l=await getLayer(env,mapId,String(b.id||""));if(!l)return fail("Camada não encontrada.",404);
-   await db.delete(layers).where(eq(layers.id,l.id));return json({ok:true});
+   const removed=await db.delete(layers).where(and(eq(layers.id,l.id),sql`NOT EXISTS (SELECT 1 FROM maps WHERE id=${mapId} AND study_area_layer_id=${l.id})`)).returning({id:layers.id});
+   if(!removed.length)return fail("Remova a definição de área de estudo antes de excluir esta camada.",409);
+   if(cachedArea?.layerId===l.id)cachedArea=null;
+   return json({ok:true});
   }
   if(action==="delete-point"){
    await db.delete(points).where(and(eq(points.mapId,mapId),eq(points.id,String(b.id||""))));return json({ok:true});
