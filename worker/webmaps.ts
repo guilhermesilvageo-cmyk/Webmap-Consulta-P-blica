@@ -6,6 +6,7 @@ import { getConsultation, readParticipant, safeParticipant, generateCode, tokenH
 import { getOperator } from "./auth";
 import { categoryInfo } from "../src/categories";
 import { hasParticipantIdentity } from "../src/participant-identity";
+import {prepareTarget,targetWithinDistance,validTargetDistance,TARGET_UNAVAILABLE,targetTooFar,type PreparedTarget} from "../src/target-distance";
 import { prepareStudyArea, studyAreaCovers, OUTSIDE_STUDY_AREA, STUDY_AREA_UNAVAILABLE, type StudyArea } from "../src/study-area";
 import { normalizeStyle } from "../src/layer-style";
 import { isCompleteOrder } from "../src/layer-order";
@@ -44,6 +45,17 @@ async function loadStudyArea(env:Env,mapId:string,layerId:string){
  const area=prepareStudyArea(JSON.parse(content));
  if(area)cachedArea={mapId,layerId,area};
  return area;
+}
+// Geometry is immutable; reuse the last compiled target for subsequent contributions.
+let cachedTarget:{mapId:string;layerId:string;target:PreparedTarget}|null=null;
+async function loadTarget(env:Env,mapId:string,layerId:string){
+ if(cachedTarget?.mapId===mapId&&cachedTarget.layerId===layerId)return cachedTarget.target;
+ const l=await getLayer(env,mapId,layerId);
+ if(!l||l.kind!=="vector")return null;
+ const content=await readLayerContent(env,layerId);if(!content)return null;
+ const target=prepareTarget(JSON.parse(content));
+ if(target)cachedTarget={mapId,layerId,target};
+ return target;
 }
 function validCoords(value:any,depth=0):boolean{
  if(depth>6||!Array.isArray(value)||value.length===0)return false;
@@ -121,7 +133,7 @@ export async function POST(request:Request,env:Env){
   if(action==="create"){
    const user=await getOperator(request,env);if(!user)return fail("É necessário entrar para criar WebMaps.",401);
    if(!title(b.name))return fail("Informe o nome do WebMap.");
-   const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1,studyAreaLayerId:null};
+   const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1,studyAreaLayerId:null,targetLayerId:null,targetDistanceM:null};
    await db.insert(maps).values(m);return json({project:safeMap(m)});
   }
   if(["participant-join","add-point","edit-own-point","delete-own-point"].includes(action)){
@@ -163,6 +175,13 @@ export async function POST(request:Request,env:Env){
     if(!area)return fail(STUDY_AREA_UNAVAILABLE,503);
     if(!studyAreaCovers(area,b.lng,b.lat))return fail(OUTSIDE_STUDY_AREA,422);
    }
+   if(!admin&&map.targetLayerId&&(action==="add-point"||action==="edit-own-point")){
+    if(!valid)return fail("Selecione uma categoria e uma localização válidas.");
+    if(!validTargetDistance(map.targetDistanceM))return fail(TARGET_UNAVAILABLE,503);
+    const target=await loadTarget(env,mapId,map.targetLayerId);
+    if(!target)return fail(TARGET_UNAVAILABLE,503);
+    if(!targetWithinDistance(target,b.lng,b.lat,map.targetDistanceM))return fail(targetTooFar(map.targetDistanceM),422);
+   }
    if(action==="add-point"){
     const p={id:id(),mapId,consultationId:c.id,participantId:admin?null:participant!.id,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
     await db.insert(points).values(p);
@@ -202,6 +221,19 @@ export async function POST(request:Request,env:Env){
     const area=await loadStudyArea(env,mapId,b.layerId);
     if(!area)return fail("A área de estudo deve ser uma camada vetorial com polígonos ou multipolígonos válidos.");
     const result=await db.update(maps).set({studyAreaLayerId:b.layerId}).where(and(eq(maps.id,mapId),sql`EXISTS (SELECT 1 FROM layers WHERE id=${b.layerId} AND map_id=${mapId})`)).returning({id:maps.id});
+    if(!result.length)return fail("Camada indisponível. Atualize o WebMap.",409);
+   }
+   return json({project:safeMap((await getMap(env,mapId))!)});
+  }
+  if(action==="set-target"){
+   if(b.layerId===null||b.layerId===""){
+    await db.update(maps).set({targetLayerId:null,targetDistanceM:null}).where(eq(maps.id,mapId));
+   }else{
+    if(!uuid(b.layerId))return fail("Selecione uma camada-alvo vetorial.");
+    if(!validTargetDistance(b.distanceM))return fail("Informe uma distância máxima válida em metros (maior ou igual a zero).");
+    const target=await loadTarget(env,mapId,b.layerId);
+    if(!target)return fail("A camada-alvo deve conter geometrias vetoriais válidas.");
+    const result=await db.update(maps).set({targetLayerId:b.layerId,targetDistanceM:b.distanceM}).where(and(eq(maps.id,mapId),sql`EXISTS (SELECT 1 FROM layers WHERE id=${b.layerId} AND map_id=${mapId})`)).returning({id:maps.id});
     if(!result.length)return fail("Camada indisponível. Atualize o WebMap.",409);
    }
    return json({project:safeMap((await getMap(env,mapId))!)});
@@ -265,9 +297,10 @@ export async function POST(request:Request,env:Env){
   }
   if(action==="delete-layer"){
    const l=await getLayer(env,mapId,String(b.id||""));if(!l)return fail("Camada não encontrada.",404);
-   const removed=await db.delete(layers).where(and(eq(layers.id,l.id),sql`NOT EXISTS (SELECT 1 FROM maps WHERE id=${mapId} AND study_area_layer_id=${l.id})`)).returning({id:layers.id});
-   if(!removed.length)return fail("Remova a definição de área de estudo antes de excluir esta camada.",409);
+   const removed=await db.delete(layers).where(and(eq(layers.id,l.id),sql`NOT EXISTS (SELECT 1 FROM maps WHERE id=${mapId} AND (study_area_layer_id=${l.id} OR target_layer_id=${l.id}))`)).returning({id:layers.id});
+   if(!removed.length)return fail("Remova a definição de área de estudo ou de alvo antes de excluir esta camada.",409);
    if(cachedArea?.layerId===l.id)cachedArea=null;
+   if(cachedTarget?.layerId===l.id)cachedTarget=null;
    return json({ok:true});
   }
   if(action==="delete-point"){

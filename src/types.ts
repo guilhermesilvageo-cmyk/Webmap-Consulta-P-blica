@@ -1,4 +1,4 @@
-export type Project={id:string;name:string;description:string;lat:number;lng:number;zoom:number;basemap:string;active:number;studyAreaLayerId?:string|null;createdAt:string;pointCount?:number;layerCount?:number};
+export type Project={id:string;name:string;description:string;lat:number;lng:number;zoom:number;basemap:string;active:number;studyAreaLayerId?:string|null;targetLayerId?:string|null;targetDistanceM?:number|null;createdAt:string;pointCount?:number;layerCount?:number};
 export type Layer={id:string;mapId:string;name:string;color:string;opacity:number;weight:number;visible:number;kind:string;url:string;serviceLayer:string;featureCount:number;styleJson?:string;sortOrder?:number;createdAt:string};
 export type Consultation={id:string;mapId:string;name:string;municipality:string;eventDate:string;allowAnonymous:number;active:number;createdAt:string;pointCount?:number;participantCount?:number;testPointCount?:number};
 export type Participant={id:string;name:string;organization:string};

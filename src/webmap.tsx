@@ -5,6 +5,7 @@ import {categories,categoryInfo} from "./categories";
 import type {Project,Layer,Point,Consultation,Participant} from "./types";
 import {ConsultationManager,ParticipantIdentity,formatDate} from "./consultation-ui";
 import {hasParticipantIdentity} from "./participant-identity";
+import {isTargetLayer,prepareTarget,targetWithinDistance,validTargetDistance,MAX_TARGET_DISTANCE_M,TARGET_UNAVAILABLE,targetTooFar,type PreparedTarget} from "./target-distance";
 import {isPolygonLayer,prepareStudyArea,studyAreaCovers,OUTSIDE_STUDY_AREA,STUDY_AREA_UNAVAILABLE,type StudyArea} from "./study-area";
 import {importGeometry} from "./import-geometry";
 import {matrixFromQRCode,svgForMatrix,pngForMatrix,type QRMatrix} from "./qr-export";
@@ -48,12 +49,15 @@ function QR({url,filename}:{url:string;filename:string}){
  </div>;
 }
 export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:string;admin:boolean;publicConsultationId?:string}){
- const [project,setProject]=useState<Project|null>(null),[layers,setLayers]=useState<Layer[]>([]),[points,setPoints]=useState<Point[]>([]),[error,setError]=useState(""),[fatal,setFatal]=useState(""),[toast,setToast]=useState(""),[ready,setReady]=useState(false),[tab,setTab]=useState<"layers"|"points"|"consultations">("layers"),[adding,setAdding]=useState(false),[draft,setDraft]=useState<{lat:number;lng:number}|null>(null),[category,setCategory]=useState(""),[busy,setBusy]=useState(false),[modal,setModal]=useState<"share"|"upload"|"settings"|null>(null),[hidden,setHidden]=useState<Record<string,boolean>>({}),[localBase,setLocalBase]=useState<string|null>(null),[filter,setFilter]=useState(""),[showPoints,setShowPoints]=useState(true),[uploadType,setUploadType]=useState("file"),[file,setFile]=useState<File|null>(null),[layerName,setLayerName]=useState(""),[wmsUrl,setWmsUrl]=useState(""),[wmsLayer,setWmsLayer]=useState(""),[editName,setEditName]=useState(""),[editDesc,setEditDesc]=useState(""),[layerError,setLayerError]=useState<string[]>([]);
+ const [project,setProject]=useState<Project|null>(null),[layers,setLayers]=useState<Layer[]>([]),[points,setPoints]=useState<Point[]>([]),[error,setError]=useState(""),[fatal,setFatal]=useState(""),[toast,setToast]=useState(""),[ready,setReady]=useState(false),[tab,setTab]=useState<"layers"|"points"|"consultations"|"config">("layers"),[adding,setAdding]=useState(false),[draft,setDraft]=useState<{lat:number;lng:number}|null>(null),[category,setCategory]=useState(""),[busy,setBusy]=useState(false),[modal,setModal]=useState<"share"|"upload"|"settings"|null>(null),[hidden,setHidden]=useState<Record<string,boolean>>({}),[localBase,setLocalBase]=useState<string|null>(null),[filter,setFilter]=useState(""),[showPoints,setShowPoints]=useState(true),[uploadType,setUploadType]=useState("file"),[file,setFile]=useState<File|null>(null),[layerName,setLayerName]=useState(""),[wmsUrl,setWmsUrl]=useState(""),[wmsLayer,setWmsLayer]=useState(""),[editName,setEditName]=useState(""),[editDesc,setEditDesc]=useState(""),[layerError,setLayerError]=useState<string[]>([]);
  const [consultations,setConsultations]=useState<Consultation[]>([]),[selectedConsultation,setSelectedConsultation]=useState(""),[publicConsultation,setPublicConsultation]=useState<Consultation|null>(null),[participant,setParticipant]=useState<Participant|null>(null),[editingPoint,setEditingPoint]=useState<Point|null>(null),[shareConsultation,setShareConsultation]=useState("");
  const simulation=admin?"":new URLSearchParams(window.location.search).get("simular")||"";
  const [includeTests,setIncludeTests]=useState(false);
  const [polygonLayerIds,setPolygonLayerIds]=useState<string[]>([]),[areaBusy,setAreaBusy]=useState(false);
  const areaCache=useRef<{id:string;area:StudyArea}|null>(null);
+ const targetCache=useRef<{id:string;target:PreparedTarget}|null>(null);
+ const [targetLayerIds,setTargetLayerIds]=useState<string[]>([]),[targetDraftLayerId,setTargetDraftLayerId]=useState(""),[targetDraftDistance,setTargetDraftDistance]=useState(""),[targetBusy,setTargetBusy]=useState(false);
+ useEffect(()=>{setTargetDraftLayerId(project?.targetLayerId||"");setTargetDraftDistance(project?.targetDistanceM==null?"":String(project.targetDistanceM));},[project?.targetLayerId,project?.targetDistanceM]);
  const selected=admin?consultations.find(c=>c.id===selectedConsultation):publicConsultation;
  const active=!!project?.active&&!!selected?.active;
  const joined=!!participant&&(!!publicConsultation?.allowAnonymous||hasParticipantIdentity(participant));
@@ -66,15 +70,28 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  const labelGroup=useRef<any>(null),refreshLabelsRef=useRef<()=>void>(()=>{});
  const container=useRef<HTMLDivElement>(null),map=useRef<any>(null),layerObjects=useRef<Record<string,any>>({}),layerData=useRef<Record<string,any>>({}),pointGroup=useRef<any>(null),draftMarker=useRef<any>(null),base=useRef<any>(null),addingRef=useRef(false),activeRef=useRef(false),publicProjectRef=useRef<Project|null>(null),timer=useRef<any>(null),mounted=useRef(true);
  const filtered=useMemo(()=>admin&&filter?visiblePoints.filter(p=>p.category===filter):visiblePoints,[visiblePoints,filter,admin]);
- function studyAreaError(lat:number,lng:number){
-  const id=publicProjectRef.current?.studyAreaLayerId;
-  if(admin||!id)return "";
-  if(areaCache.current?.id!==id){
-   const data=layerData.current[id],area=data?prepareStudyArea(data):null;
-   if(!area)return STUDY_AREA_UNAVAILABLE;
-   areaCache.current={id,area};
+ function spatialError(lat:number,lng:number){
+  if(admin)return "";
+  const p=publicProjectRef.current,id=p?.studyAreaLayerId;
+  if(id){
+   if(areaCache.current?.id!==id){
+    const data=layerData.current[id],area=data?prepareStudyArea(data):null;
+    if(!area)return STUDY_AREA_UNAVAILABLE;
+    areaCache.current={id,area};
+   }
+   if(!studyAreaCovers(areaCache.current.area,lng,lat))return OUTSIDE_STUDY_AREA;
   }
-  return studyAreaCovers(areaCache.current.area,lng,lat)?"":OUTSIDE_STUDY_AREA;
+  const targetId=p?.targetLayerId;
+  if(targetId){
+   if(!validTargetDistance(p?.targetDistanceM))return TARGET_UNAVAILABLE;
+   if(targetCache.current?.id!==targetId){
+    const data=layerData.current[targetId],target=data?prepareTarget(data):null;
+    if(!target)return TARGET_UNAVAILABLE;
+    targetCache.current={id:targetId,target};
+   }
+   if(!targetWithinDistance(targetCache.current.target,lng,lat,p.targetDistanceM))return targetTooFar(p.targetDistanceM);
+  }
+  return "";
  }
  function notify(message:string){setToast(message);clearTimeout(timer.current);timer.current=setTimeout(()=>setToast(""),4200)}
  function fail(error:any){setError(error?.message||"Erro inesperado.");}
@@ -107,7 +124,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
    L.control.zoom({position:"topright"}).addTo(m);L.control.scale({position:"bottomleft",imperial:false}).addTo(m);
    m.on("click",(e:any)=>{if(addingRef.current&&activeRef.current){
     const location={lat:e.latlng.lat,lng:((e.latlng.lng+180)%360+360)%360-180};
-    const validation=studyAreaError(location.lat,location.lng);
+    const validation=spatialError(location.lat,location.lng);
     if(validation){setError(validation);return}
     setDraft(location);setAdding(false);setError("")
    }});
@@ -118,7 +135,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
    m.on("moveend zoomend",()=>refreshLabelsRef.current());
    setReady(true);setTimeout(()=>m.invalidateSize(),100);
   }).catch(e=>setFatal(e.message));
-  return ()=>{alive=false;if(map.current){map.current.remove();map.current=null;layerObjects.current={};layerData.current={};areaCache.current=null;base.current=null;pointGroup.current=null;labelGroup.current=null;draftMarker.current=null;refreshLabelsRef.current=()=>{}}setReady(false)};
+  return ()=>{alive=false;if(map.current){map.current.remove();map.current=null;layerObjects.current={};layerData.current={};areaCache.current=null;targetCache.current=null;base.current=null;pointGroup.current=null;labelGroup.current=null;draftMarker.current=null;refreshLabelsRef.current=()=>{}}setReady(false)};
  },[projectLoaded,mapId]);
  useEffect(()=>{
   if(!ready||!map.current||!project)return;
@@ -154,7 +171,10 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
    }
    if(alive){
     setLayerError(err);
-    if(admin)setPolygonLayerIds(layers.filter(l=>l.kind==="vector"&&isPolygonLayer(layerData.current[l.id])).map(l=>l.id));
+    if(admin){
+     setPolygonLayerIds(layers.filter(l=>l.kind==="vector"&&isPolygonLayer(layerData.current[l.id])).map(l=>l.id));
+     setTargetLayerIds(layers.filter(l=>l.kind==="vector"&&isTargetLayer(layerData.current[l.id])).map(l=>l.id));
+    }
     refreshLabelsRef.current=()=>{
      if(!labelGroup.current||!map.current)return;
      renderMapLabels(L,m,labelGroup.current,layers.filter(l=>l.kind==="vector"&&(admin?!!l.visible:(hidden[l.id]??!!l.visible))&&layerObjects.current[l.id]&&m.hasLayer(layerObjects.current[l.id])).map(l=>({object:layerObjects.current[l.id],style:effectiveStyle(l)})));
@@ -178,12 +198,20 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  function begin(){document.querySelector(".contribution-categories")?.scrollIntoView({behavior:"smooth",block:"start"});}
  function cancel(){setAdding(false);setDraft(null);setEditingPoint(null);setCategory("");setError("")}
  function editMine(p:Point){if(!canContribute||!p.mine)return;setEditingPoint(p);setDraft({lat:p.lat,lng:p.lng});setCategory(p.category);setAdding(false);setError("");map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15));}
- async function savePoint(){if(!draft||!category||!selected||!canContribute)return;const validation=studyAreaError(draft.lat,draft.lng);if(validation){setError(validation);return}setBusy(true);setError("");try{const {point}=await post<{point:Point}>(editingPoint?"edit-own-point":"add-point",{mapId,consultationId:selected.id,view:admin?"admin":"participant",simulation,id:editingPoint?.id,...draft,category});setPoints(prev=>[point,...prev.filter(p=>p.id!==point.id)]);cancel();notify(editingPoint?"Contribuição atualizada!":"Contribuição registrada!");if(admin)fetchConsultations().catch(()=>{});}catch(e){fail(e)}finally{setBusy(false)}}
+ async function savePoint(){if(!draft||!category||!selected||!canContribute)return;const validation=spatialError(draft.lat,draft.lng);if(validation){setError(validation);return}setBusy(true);setError("");try{const {point}=await post<{point:Point}>(editingPoint?"edit-own-point":"add-point",{mapId,consultationId:selected.id,view:admin?"admin":"participant",simulation,id:editingPoint?.id,...draft,category});setPoints(prev=>[point,...prev.filter(p=>p.id!==point.id)]);cancel();notify(editingPoint?"Contribuição atualizada!":"Contribuição registrada!");if(admin)fetchConsultations().catch(()=>{});}catch(e){fail(e)}finally{setBusy(false)}}
  async function updateProject(changes:Record<string,any>){try{const {project:p}=await post<{project:Project}>("update",{mapId,...changes});setProject(p);publicProjectRef.current=p;return true}catch(e){fail(e);return false}}
  async function setStudyArea(layerId:string){
   setAreaBusy(true);setError("");
   try{const {project:p}=await post<{project:Project}>("set-study-area",{mapId,layerId:layerId||null});setProject(p);publicProjectRef.current=p;notify(layerId?"Área de estudo definida.":"Restrição espacial removida.");}
   catch(e){fail(e)}finally{setAreaBusy(false)}
+ }
+ async function saveTarget(e:React.FormEvent){
+  e.preventDefault();
+  const layerId=targetDraftLayerId,distanceM=Number(targetDraftDistance);
+  if(layerId&&(!targetDraftDistance.trim()||!validTargetDistance(distanceM))){setError("Informe uma distância máxima válida em metros.");return}
+  setTargetBusy(true);setError("");
+  try{const {project:p}=await post<{project:Project}>("set-target",{mapId,layerId:layerId||null,distanceM:layerId?distanceM:null});setProject(p);publicProjectRef.current=p;notify(layerId?"Camada-alvo e distância salvas.":"Restrição de distância removida.");}
+  catch(e){fail(e)}finally{setTargetBusy(false)}
  }
  async function saveView(){if(!map.current)return;const c=map.current.getCenter();if(await updateProject({lat:c.lat,lng:((c.lng+180)%360+360)%360-180,zoom:map.current.getZoom()}))notify("Vista inicial salva.")}
  async function updateLayer(l:Layer,change:Record<string,any>){try{const {layer}=await post<{layer:Layer}>("update-layer",{mapId,id:l.id,...change});setLayers(prev=>prev.map(x=>x.id===l.id?layer:x));return true;}catch(e){fail(e);return false;}}
@@ -212,7 +240,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
   try{const data=layerData.current[l.id]||await api<any>("layer",{map:mapId,id:l.id});layerData.current[l.id]=data;setProperties({layer:l,features:data.features||[]});}
   catch(e){fail(e)}finally{setStyleLoading("")}
  }
- async function deleteLayer(l:Layer){if(project?.studyAreaLayerId===l.id){notify("Remova a definição de área de estudo antes de excluir esta camada.");return}if(!confirm("Excluir a camada "+l.name+"?"))return;try{await post("delete-layer",{mapId,id:l.id});setLayers(prev=>prev.filter(x=>x.id!==l.id));notify("Camada removida.")}catch(e){fail(e)}}
+ async function deleteLayer(l:Layer){if(project?.studyAreaLayerId===l.id||project?.targetLayerId===l.id){notify("Remova a definição de área de estudo ou de alvo em Configurações antes de excluir esta camada.");return}if(!confirm("Excluir a camada "+l.name+"?"))return;try{await post("delete-layer",{mapId,id:l.id});setLayers(prev=>prev.filter(x=>x.id!==l.id));notify("Camada removida.")}catch(e){fail(e)}}
  async function deletePoint(p:Point){if(!confirm("Excluir esta contribuição?"))return;try{await post(admin?"delete-point":"delete-own-point",{mapId,id:p.id,consultationId:publicConsultationId,simulation});setPoints(prev=>prev.filter(x=>x.id!==p.id));notify("Contribuição excluída.")}catch(e){fail(e)}}
  async function upload(e:React.FormEvent){
   e.preventDefault();setBusy(true);setError("");
@@ -243,8 +271,19 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
   </div></header>
   <div className="workarea">
    <aside className="sidebar">
-    {admin?<><div className="sidebar-top"><div className="statusline"><span className={project.active?"status open":"status closed"}>{project.active?"Projeto habilitado":"Projeto suspenso"}</span><button className="textbutton" onClick={async()=>{if(await updateProject({active:project.active?0:1}))notify(project.active?"Todas as coletas suspensas.":"Projeto reaberto.")}}>{project.active?"Suspender":"Reabrir"}</button></div><label className="consultation-filter">Consulta em exibição<select value={selectedConsultation} onChange={e=>selectConsultation(e.target.value)}><option value="">Todas as consultas</option>{consultations.map(c=><option value={c.id} key={c.id}>{c.name} · {c.municipality} · {formatDate(c.eventDate)}</option>)}{points.some(p=>!p.consultationId)&&<option value="legacy">Pontos anteriores (sem consulta)</option>}</select></label><div className="stats"><div><strong>{layers.length}</strong><span>Camadas</span></div><div><strong>{visiblePoints.length}</strong><span>Contribuições</span></div></div></div><div className="tabs"><button className={tab==="layers"?"selected":""} onClick={()=>setTab("layers")}>Camadas</button><button className={tab==="consultations"?"selected":""} onClick={()=>setTab("consultations")}>Consultas</button><button className={tab==="points"?"selected":""} onClick={()=>setTab("points")}>Pontos</button></div></>:<div className="participant-intro"><h2>{publicConsultation?.name||"Visualização do projeto"}</h2>{publicConsultation&&<p><strong>{publicConsultation.municipality} · {formatDate(publicConsultation.eventDate)}</strong></p>}{project.description&&<p>{project.description}</p>}{simulation&&<div className="notice"><strong>Simulação</strong> · Os pontos de teste não fazem parte dos resultados reais.</div>}{joined&&<p>Escolha um tipo de uso e marque o local no mapa.</p>}{project.studyAreaLayerId&&publicConsultation&&<p>Os pontos devem ficar dentro da área de estudo.</p>}{!publicConsultation&&<p>Use o QR Code de uma consulta pública para participar.</p>}{publicConsultation&&!active&&<div className="notice">Esta consulta está encerrada.</div>}</div>}
+    {admin?<><div className="sidebar-top"><div className="statusline"><span className={project.active?"status open":"status closed"}>{project.active?"Projeto habilitado":"Projeto suspenso"}</span><button className="textbutton" onClick={async()=>{if(await updateProject({active:project.active?0:1}))notify(project.active?"Todas as coletas suspensas.":"Projeto reaberto.")}}>{project.active?"Suspender":"Reabrir"}</button></div><label className="consultation-filter">Consulta em exibição<select value={selectedConsultation} onChange={e=>selectConsultation(e.target.value)}><option value="">Todas as consultas</option>{consultations.map(c=><option value={c.id} key={c.id}>{c.name} · {c.municipality} · {formatDate(c.eventDate)}</option>)}{points.some(p=>!p.consultationId)&&<option value="legacy">Pontos anteriores (sem consulta)</option>}</select></label><div className="stats"><div><strong>{layers.length}</strong><span>Camadas</span></div><div><strong>{visiblePoints.length}</strong><span>Contribuições</span></div></div></div><div className="tabs"><button className={tab==="layers"?"selected":""} onClick={()=>setTab("layers")}>Camadas</button><button className={tab==="consultations"?"selected":""} onClick={()=>setTab("consultations")}>Consultas</button><button className={tab==="points"?"selected":""} onClick={()=>setTab("points")}>Pontos</button><button className={tab==="config"?"selected":""} onClick={()=>setTab("config")}>Configurações</button></div></>:<div className="participant-intro"><h2>{publicConsultation?.name||"Visualização do projeto"}</h2>{publicConsultation&&<p><strong>{publicConsultation.municipality} · {formatDate(publicConsultation.eventDate)}</strong></p>}{project.description&&<p>{project.description}</p>}{simulation&&<div className="notice"><strong>Simulação</strong> · Os pontos de teste não fazem parte dos resultados reais.</div>}{joined&&<p>Escolha um tipo de uso e marque o local no mapa.</p>}{project.studyAreaLayerId&&publicConsultation&&<p>Os pontos devem ficar dentro da área de estudo.</p>}{project.targetLayerId&&project.targetDistanceM!=null&&publicConsultation&&<p>Distância máxima de {project.targetDistanceM.toLocaleString("pt-BR")} m até {layers.find(l=>l.id===project.targetLayerId)?.name||"a camada-alvo"}.</p>}{!publicConsultation&&<p>Use o QR Code de uma consulta pública para participar.</p>}{publicConsultation&&!active&&<div className="notice">Esta consulta está encerrada.</div>}</div>}
     <div className="sidecontent">
+      {admin&&tab==="config"&&<section className="spatial-settings">
+       <div className="sectionhead"><h3>Restrições da participação</h3></div>
+       <div className="study-area-config"><label>Área de estudo<select value={project.studyAreaLayerId||""} disabled={areaBusy} onChange={e=>setStudyArea(e.target.value)}><option value="">Sem restrição espacial</option>{layers.filter(l=>polygonLayerIds.includes(l.id)||l.id===project.studyAreaLayerId).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><small>{areaBusy?"Salvando área de estudo…":project.studyAreaLayerId?"Participantes só podem salvar pontos dentro desta camada.":polygonLayerIds.length?"Selecione uma camada de polígonos para restringir a coleta.":"Adicione uma camada de polígonos para definir o limite."}</small></div>
+       <form className="study-area-config target-config" onSubmit={saveTarget}>
+        <label>Alvo<select value={targetDraftLayerId} onChange={e=>setTargetDraftLayerId(e.target.value)} disabled={targetBusy}><option value="">Sem camada-alvo</option>{layers.filter(l=>targetLayerIds.includes(l.id)||l.id===project.targetLayerId).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
+        <label>Distância máxima até o alvo (m)<input type="number" min="0" max={MAX_TARGET_DISTANCE_M} step="any" placeholder="Ex.: 100" value={targetDraftDistance} onChange={e=>setTargetDraftDistance(e.target.value)} required={!!targetDraftLayerId} disabled={targetBusy||!targetDraftLayerId}/></label>
+        <small>{project.targetLayerId&&project.targetDistanceM!=null?"Ativo: "+(layers.find(l=>l.id===project.targetLayerId)?.name||"Alvo")+" · "+project.targetDistanceM.toLocaleString("pt-BR")+" m.":"Selecione uma camada vetorial e a distância máxima permitida."}</small>
+        <button type="submit" className="primary wide" disabled={targetBusy}>{targetBusy?"Salvando…":"Salvar alvo"}</button>
+       </form>
+       <p className="muted">Os dois limites são independentes e valem para todas as consultas do projeto.</p>
+      </section>}
       {admin&&tab==="consultations"&&<ConsultationManager mapId={mapId} consultations={consultations} selected={selectedConsultation} onSelect={selectConsultation} onChange={fetchConsultations} onShare={showConsultationQR} onSimulate={simulateParticipant}/>}
       {!admin&&publicConsultation&&<ParticipantIdentity mapId={mapId} consultationId={publicConsultation.id} participant={participant} active={active} allowAnonymous={!!publicConsultation.allowAnonymous} simulation={simulation} onChange={onIdentityChange}/>}
       {((admin&&tab==="points")||!admin)&&<section className="contribute">
@@ -264,11 +303,9 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
       {((admin&&tab==="layers")||!admin)&&<section className="layerssection">
        <div className="sectionhead"><h3>Camadas do mapa</h3><span className="count">{layers.length}</span></div>
        {admin&&<button className="secondary wide" onClick={()=>openModal("upload")} disabled={reorderBusy}>＋ Adicionar camada</button>}
-       {admin&&<div className="study-area-config"><label>Área de estudo<select value={project.studyAreaLayerId||""} disabled={areaBusy} onChange={e=>setStudyArea(e.target.value)}><option value="">Sem restrição espacial</option>{layers.filter(l=>polygonLayerIds.includes(l.id)||l.id===project.studyAreaLayerId).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><small>{areaBusy?"Salvando área de estudo…":project.studyAreaLayerId?"Participantes só podem salvar pontos dentro desta camada.":polygonLayerIds.length?"Selecione uma camada de polígonos para restringir a coleta.":"Adicione uma camada de polígonos para definir o limite."}</small></div>}
-
        {admin&&layers.length>1&&<p className="layer-order-hint">Arraste para ordenar. As camadas no topo são desenhadas por cima.</p>}
        {!layers.length?<div className="layer-empty">{admin?"Adicione seus arquivos geográficos ou um serviço WMS.":"O administrador ainda não adicionou camadas."}</div>:layers.map((l,index)=>{const appearance=effectiveStyle(l),symbolized=appearance.mode!=="single"&&appearance.classes.length>0;return <div className={"layercard"+(dragId===l.id?" layer-dragging":"")+(dropTarget?.id===l.id?" layer-drop-"+dropTarget.side:"")} key={l.id} onDragOver={e=>dragOverLayer(e,l.id)} onDrop={e=>dropLayer(e,l.id)}>
-        <div className="layerline">{admin&&<span className={"layer-grip"+(reorderBusy?" grip-disabled":"")} draggable={!reorderBusy&&layers.length>1} title="Arraste para mudar a ordem da camada" aria-label={"Arrastar camada "+l.name} onDragStart={e=>{if(reorderBusy||layers.length<2){e.preventDefault();return;}e.dataTransfer.setData("text/plain",l.id);e.dataTransfer.effectAllowed="move";setDragId(l.id)}} onDragEnd={endDrag}>⠿</span>}<input aria-label={"Mostrar camada "+l.name} type="checkbox" checked={admin?!!l.visible:(hidden[l.id]??!!l.visible)} onChange={e=>admin?updateLayer(l,{visible:e.target.checked?1:0}):setHidden(prev=>({...prev,[l.id]:e.target.checked}))}/><span className="layerswatch" style={{background:symbolized?`linear-gradient(135deg,${appearance.classes[0].color} 49%,${appearance.classes[appearance.classes.length-1].color} 51%)`:l.color}}/><div><strong>{l.name}</strong><small>{l.kind==="wms"?"Serviço WMS":l.featureCount+" feições"}{project.studyAreaLayerId===l.id?" · Área de estudo":""}{appearance.labels.enabled?" · Rótulos ativos":""}{layerError.includes(l.name)?" · Falha de carregamento":""}</small></div>{admin&&<div className="layer-order-controls"><button type="button" disabled={index===0||reorderBusy} title="Mover para cima" aria-label={"Mover "+l.name+" para cima"} onClick={()=>reorderLayer(l.id,layers[index-1].id,"before")}>↑</button><button type="button" disabled={index===layers.length-1||reorderBusy} title="Mover para baixo" aria-label={"Mover "+l.name+" para baixo"} onClick={()=>reorderLayer(l.id,layers[index+1].id,"after")}>↓</button></div>}{admin&&<button onClick={()=>deleteLayer(l)} className="iconbutton danger" title="Remover camada" aria-label="Remover camada" disabled={reorderBusy}>×</button>}</div>
+        <div className="layerline">{admin&&<span className={"layer-grip"+(reorderBusy?" grip-disabled":"")} draggable={!reorderBusy&&layers.length>1} title="Arraste para mudar a ordem da camada" aria-label={"Arrastar camada "+l.name} onDragStart={e=>{if(reorderBusy||layers.length<2){e.preventDefault();return;}e.dataTransfer.setData("text/plain",l.id);e.dataTransfer.effectAllowed="move";setDragId(l.id)}} onDragEnd={endDrag}>⠿</span>}<input aria-label={"Mostrar camada "+l.name} type="checkbox" checked={admin?!!l.visible:(hidden[l.id]??!!l.visible)} onChange={e=>admin?updateLayer(l,{visible:e.target.checked?1:0}):setHidden(prev=>({...prev,[l.id]:e.target.checked}))}/><span className="layerswatch" style={{background:symbolized?`linear-gradient(135deg,${appearance.classes[0].color} 49%,${appearance.classes[appearance.classes.length-1].color} 51%)`:l.color}}/><div><strong>{l.name}</strong><small>{l.kind==="wms"?"Serviço WMS":l.featureCount+" feições"}{project.studyAreaLayerId===l.id?" · Área de estudo":""}{project.targetLayerId===l.id?" · Alvo":""}{appearance.labels.enabled?" · Rótulos ativos":""}{layerError.includes(l.name)?" · Falha de carregamento":""}</small></div>{admin&&<div className="layer-order-controls"><button type="button" disabled={index===0||reorderBusy} title="Mover para cima" aria-label={"Mover "+l.name+" para cima"} onClick={()=>reorderLayer(l.id,layers[index-1].id,"before")}>↑</button><button type="button" disabled={index===layers.length-1||reorderBusy} title="Mover para baixo" aria-label={"Mover "+l.name+" para baixo"} onClick={()=>reorderLayer(l.id,layers[index+1].id,"after")}>↓</button></div>}{admin&&<button onClick={()=>deleteLayer(l)} className="iconbutton danger" title="Remover camada" aria-label="Remover camada" disabled={reorderBusy}>×</button>}</div>
         {symbolized&&<details className="style-legend" open={appearance.classes.length<=8}><summary>Legenda · {appearance.field}</summary><div>{appearance.classes.map(c=><div className="style-legend-row" key={c.key}><span style={{background:c.color}}/><span>{c.label}</span></div>)}<div className="style-legend-row"><span style={{background:l.color}}/><span>Demais valores</span></div></div></details>}
         {admin&&(l.kind==="wms"?<div className="layer-settings"><label>Opacidade <input aria-label="Opacidade" type="range" min="0" max="1" step=".05" value={l.opacity} onChange={e=>setLayers(prev=>prev.map(x=>x.id===l.id?{...x,opacity:Number(e.target.value)}:x))} onPointerUp={e=>updateLayer(l,{opacity:Number(e.currentTarget.value)})} onKeyUp={e=>updateLayer(l,{opacity:Number(e.currentTarget.value)})}/></label></div>:<div className="layer-actions"><button className="secondary" onClick={()=>openProperties(l)} disabled={styleLoading===l.id}>{styleLoading===l.id?"Carregando…":"Propriedades"}</button><button className="textbutton" onClick={()=>fitLayer(l)}>Zoom</button></div>)}
        </div>})}

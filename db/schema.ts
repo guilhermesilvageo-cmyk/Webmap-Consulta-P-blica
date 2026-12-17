@@ -11,6 +11,8 @@ export const maps = sqliteTable("maps", {
   basemap: text("basemap").notNull().default("street"),
   active: integer("active").notNull().default(1),
   studyAreaLayerId: text("study_area_layer_id"),
+  targetLayerId: text("target_layer_id"),
+  targetDistanceM: real("target_distance_m"),
   createdAt: text("created_at").notNull(),
 }, t=>[index("maps_owner").on(t.owner)]);
 export const layers = sqliteTable("layers", {
