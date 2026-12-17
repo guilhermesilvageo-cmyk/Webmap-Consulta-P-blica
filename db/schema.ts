@@ -28,6 +28,23 @@ export const layers = sqliteTable("layers", {
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: text("created_at").notNull(),
 },t=>[index("layers_map").on(t.mapId)]);
+export const consultations=sqliteTable("consultations",{
+ id:text("id").primaryKey(),
+ mapId:text("map_id").notNull().references(()=>maps.id,{onDelete:"cascade"}),
+ name:text("name").notNull(),
+ municipality:text("municipality").notNull(),
+ eventDate:text("event_date").notNull(),
+ active:integer("active").notNull().default(1),
+ createdAt:text("created_at").notNull(),
+},t=>[index("consultations_map").on(t.mapId)]);
+export const participants=sqliteTable("participants",{
+ id:text("id").primaryKey(),
+ consultationId:text("consultation_id").notNull().references(()=>consultations.id,{onDelete:"cascade"}),
+ name:text("name").notNull(),
+ organization:text("organization").notNull(),
+ tokenHash:text("token_hash").notNull().unique(),
+ createdAt:text("created_at").notNull(),
+},t=>[index("participants_consultation").on(t.consultationId)]);
 export const points = sqliteTable("points", {
   id: text("id").primaryKey(),
   mapId: text("map_id").notNull().references(()=>maps.id,{onDelete:"cascade"}),
@@ -35,7 +52,10 @@ export const points = sqliteTable("points", {
   lng: real("lng").notNull(),
   category: text("category").notNull(),
   createdAt: text("created_at").notNull(),
-},t=>[index("points_map").on(t.mapId)]);
+  consultationId:text("consultation_id").references(()=>consultations.id,{onDelete:"cascade"}),
+  participantId:text("participant_id").references(()=>participants.id,{onDelete:"set null"}),
+  updatedAt:text("updated_at"),
+},t=>[index("points_map").on(t.mapId),index("points_consultation").on(t.consultationId),index("points_participant").on(t.participantId)]);
 
 export const presentationAccess = sqliteTable("presentation_access", {
   codeHash: text("code_hash").primaryKey(),

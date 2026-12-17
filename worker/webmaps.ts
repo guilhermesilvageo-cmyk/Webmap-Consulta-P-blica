@@ -1,14 +1,15 @@
 import type { Env } from "./env";
 import { eq, and, asc, desc, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { maps, layers, points } from "../db/schema";
+import { maps, layers, points, consultations, participants } from "../db/schema";
+import { getConsultation, readParticipant, findParticipant, safeParticipant, generateCode, normalizeCode, tokenHash, participantCookie, boundedText, validDate } from "./consultations";
 import { getOperator } from "./auth";
 import { categoryInfo } from "../src/categories";
 import { normalizeStyle } from "../src/layer-style";
 import { isCompleteOrder } from "../src/layer-order";
 
 
-const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const json=(data:unknown,status=200,cookie?:string)=>Response.json(data,{status,headers:{"Cache-Control":"no-store",...(cookie?{"Set-Cookie":cookie}:{})}});
 const fail=(message:string,status=400)=>json({error:message},status);
 const id=()=>crypto.randomUUID();
 const now=()=>new Date().toISOString();
@@ -50,7 +51,32 @@ export async function GET(request:Request,env:Env){
    const layerRows=await orderedLayers(env,mapId);
    return json({project:safeMap(map),layers:layerRows});
   }
-  if(action==="points")return json({points:await db.select().from(points).where(eq(points.mapId,mapId)).orderBy(desc(points.createdAt))});
+  if(action==="consultations"){
+   if(!await ownerMap(request,env,mapId))return fail("Acesso administrativo necessário.",403);
+   const rows=await db.select().from(consultations).where(eq(consultations.mapId,mapId)).orderBy(desc(consultations.eventDate),desc(consultations.createdAt));
+   const result=await Promise.all(rows.map(async c=>({...c,pointCount:(await db.select({n:sql<number>`count(*)`}).from(points).where(eq(points.consultationId,c.id)))[0].n,participantCount:(await db.select({n:sql<number>`count(*)`}).from(participants).where(eq(participants.consultationId,c.id)))[0].n})));
+   return json({consultations:result});
+  }
+  const consultationId=u.searchParams.get("consultation")||"";
+  if(action==="consultation"){
+   const c=await getConsultation(env,mapId,consultationId);if(!c)return fail("Consulta pública não encontrada.",404);
+   const p=await readParticipant(request,env,c.id);
+   return json({consultation:c,participant:p?safeParticipant(p):null});
+  }
+  if(action==="points"){
+   const isAdmin=u.searchParams.get("view")==="admin";
+   if(isAdmin&&!await ownerMap(request,env,mapId))return fail("Acesso administrativo necessário.",403);
+   if(consultationId&&consultationId!=="legacy"&&!await getConsultation(env,mapId,consultationId))return fail("Consulta pública não encontrada.",404);
+   if(!isAdmin&&consultationId==="legacy")return fail("Consulta pública não encontrada.",404);
+   const where=consultationId==="legacy"?and(eq(points.mapId,mapId),sql`${points.consultationId} IS NULL`):consultationId?and(eq(points.mapId,mapId),eq(points.consultationId,consultationId)):eq(points.mapId,mapId);
+   if(isAdmin){
+    const rows=await db.select({point:points,consultationName:consultations.name,municipality:consultations.municipality,eventDate:consultations.eventDate,participantName:participants.name,organization:participants.organization}).from(points).leftJoin(consultations,eq(points.consultationId,consultations.id)).leftJoin(participants,eq(points.participantId,participants.id)).where(where).orderBy(desc(points.createdAt));
+    return json({points:rows.map(({point,...details})=>({...point,...details}))});
+   }
+   const p=consultationId?await readParticipant(request,env,consultationId):null;
+   const rows=await db.select({id:points.id,mapId:points.mapId,lat:points.lat,lng:points.lng,category:points.category,createdAt:points.createdAt,updatedAt:points.updatedAt,participantId:points.participantId}).from(points).where(where).orderBy(desc(points.createdAt));
+   return json({points:rows.map(({participantId,...point})=>({...point,mine:!!p&&participantId===p.id}))});
+  }
   if(action==="layer"){
    const layer=await getLayer(env,mapId,u.searchParams.get("id")||""); if(!layer||layer.kind!=="vector")return fail("Camada não encontrada.",404);
    const segments:string[]=[];
@@ -79,14 +105,60 @@ export async function POST(request:Request,env:Env){
    const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1};
    await db.insert(maps).values(m);return json({project:safeMap(m)});
   }
-  if(action==="add-point"){
+  if(["participant-register","participant-recover","participant-logout","add-point","edit-own-point","delete-own-point"].includes(action)){
    const map=await getMap(env,mapId);if(!map)return fail("WebMap não encontrado.",404);
-   if(!map.active)return fail("A coleta está encerrada.",403);
-   if(!categoryInfo(b.category)||!finite(b.lat,-90,90)||!finite(b.lng,-180,180))return fail("Selecione uma categoria e uma localização válidas.");
-   const p={id:id(),mapId,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
-   await db.insert(points).values(p);return json({point:p},201);
+   const c=await getConsultation(env,mapId,String(b.consultationId||""));if(!c)return fail("Use o QR Code da consulta pública.",404);
+   if(action==="participant-logout")return json({ok:true},200,participantCookie(c.id,""));
+   if(action==="participant-recover"){
+    const code=normalizeCode(b.code), participant=await findParticipant(env,c.id,code);
+    if(!participant)return fail("Código de recuperação inválido para esta consulta.",401);
+    return json({participant:safeParticipant(participant)},200,participantCookie(c.id,code));
+   }
+   if(!map.active||!c.active)return fail("A coleta desta consulta está encerrada.",403);
+   if(action==="participant-register"){
+    const existing=await readParticipant(request,env,c.id);if(existing)return json({participant:safeParticipant(existing)});
+    const name=boundedText(b.name,150),organization=boundedText(b.organization,180);
+    if(!name||!organization)return fail("Informe o nome e o órgão ou indique participação individual.");
+    const code=generateCode(),p={id:id(),consultationId:c.id,name,organization,tokenHash:await tokenHash(code),createdAt:now()};
+    await db.insert(participants).values(p);
+    return json({participant:safeParticipant(p),recoveryCode:code},201,participantCookie(c.id,code));
+   }
+   const participant=await readParticipant(request,env,c.id);
+   const admin=action==="add-point"&&b.view==="admin"&&!!await ownerMap(request,env,mapId);
+   if(!participant&&!admin)return fail("Identifique-se para contribuir nesta consulta.",401);
+   const valid=categoryInfo(b.category)&&finite(b.lat,-90,90)&&finite(b.lng,-180,180);
+   if(action==="add-point"){
+    if(!valid)return fail("Selecione uma categoria e uma localização válidas.");
+    const p={id:id(),mapId,consultationId:c.id,participantId:admin?null:participant!.id,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
+    await db.insert(points).values(p);
+    const {participantId,...publicPoint}=p;
+    return json({point:admin?{...p,consultationName:c.name,municipality:c.municipality,eventDate:c.eventDate}: {...publicPoint,mine:true}},201);
+   }
+   if(!participant)return fail("Identifique-se para editar seus pontos.",401);
+   const where=and(eq(points.mapId,mapId),eq(points.consultationId,c.id),eq(points.participantId,participant.id),eq(points.id,String(b.id||"")));
+   if(action==="delete-own-point"){
+    const result=await db.delete(points).where(where).returning({id:points.id});
+    if(!result.length)return fail("Só podes excluir as tuas próprias contribuições.",403);
+    return json({ok:true});
+   }
+   if(!valid)return fail("Selecione uma categoria e uma localização válidas.");
+   const [edited]=await db.update(points).set({lat:b.lat,lng:b.lng,category:b.category,updatedAt:now()}).where(where).returning();
+   if(!edited)return fail("Só podes editar as tuas próprias contribuições.",403);
+   const {participantId,...publicPoint}=edited;
+   return json({point:{...publicPoint,mine:true}});
   }
   if(!await ownerMap(request,env,mapId))return fail("Apenas o administrador pode executar esta operação.",403);
+  if(action==="create-consultation"||action==="update-consultation"){
+   const name=boundedText(b.name,100),municipality=boundedText(b.municipality,120),eventDate=b.eventDate;
+   if(!name||!municipality||!validDate(eventDate))return fail("Informe o nome, município e uma data válida.");
+   if(action==="create-consultation"){
+    const c={id:id(),mapId,name,municipality,eventDate,active:1,createdAt:now()};
+    await db.insert(consultations).values(c);return json({consultation:c},201);
+   }
+   const c=await getConsultation(env,mapId,String(b.id||""));if(!c)return fail("Consulta pública não encontrada.",404);
+   const [updated]=await db.update(consultations).set({name,municipality,eventDate,active:b.active===0?0:b.active===1?1:c.active}).where(and(eq(consultations.id,c.id),eq(consultations.mapId,mapId))).returning();
+   return json({consultation:updated});
+  }
   if(action==="update"){
    const changes:Partial<typeof maps.$inferInsert>={};
    if(typeof b.name==="string"&&title(b.name))changes.name=title(b.name);

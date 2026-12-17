@@ -51,3 +51,10 @@ Crie um arquivo local `.dev.vars` contendo `ADMIN_PASSWORD` com uma senha de des
 Na versão provisória, o D1 também armazena as camadas vetoriais em blocos de texto. Limite de 15 MB por camada; o plano gratuito possui limite de 500 MB por banco e cotas diárias. Para produção em maior escala, avalie armazenamento de objetos R2.
 
 Após alterar o Deploy command no painel, uma nova compilação precisa executar todas as migrações. O status Ready do Worker por si só confirma o código publicado, não a inicialização das tabelas.
+
+## Consultas públicas e identificação individual
+
+- Dentro de cada WebMap (bacia), a aba **Consultas** permite cadastrar uma consulta com nome, município e data. Cada consulta tem QR Code e endereço próprio, independentes da consulta selecionada no editor. O link geral do projeto permanece de visualização; não aceita novos pontos sem uma consulta específica.
+- Cada participante cadastra nome e órgão (ou participação individual). Um código aleatório, apresentado uma única vez ao criar o cadastro, permite recuperar o acesso em outro aparelho; guarde-o em local seguro. A identificação é mantida no navegador via cookie seguro. Apenas o autor pode editar, mover ou excluir seus pontos durante a coleta aberta. Os demais pontos aparecem em cinza; nome, órgão e ID não são enviados às telas públicas. O administrador vê os pontos por categoria e pode encerrar ou reabrir cada consulta.
+- Na aba **Pontos**, selecione a consulta ou "Todas as consultas". A exportação CSV/GeoJSON inclui consulta_id, consulta, municipio, data_consulta, participante_id, participante_nome, orgao e atualizado_utc. As contribuições anteriores permanecem com os novos campos vazios. O cadastro de identificação não é autenticação institucional nem valida a identidade civil declarada.
+- A migração `0006_consultations.sql` adiciona tabelas e colunas sem remover registros. Antes de uma audiência, confirme a execução da migração e teste o QR Code em dois dispositivos, inclusive a recuperação e a exportação.
