@@ -4,6 +4,7 @@ import {api,post} from "./client-api";
 import {categories,categoryInfo} from "./categories";
 import type {Project,Layer,Point,Consultation,Participant} from "./types";
 import {ConsultationManager,ParticipantIdentity,formatDate} from "./consultation-ui";
+import {hasParticipantIdentity} from "./participant-identity";
 import {importGeometry} from "./import-geometry";
 import {matrixFromQRCode,svgForMatrix,pngForMatrix,type QRMatrix} from "./qr-export";
 import LayerProperties,{effectiveStyle} from "./layer-properties";
@@ -52,7 +53,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  const [includeTests,setIncludeTests]=useState(false);
  const selected=admin?consultations.find(c=>c.id===selectedConsultation):publicConsultation;
  const active=!!project?.active&&!!selected?.active;
- const joined=!!participant&&(!!publicConsultation?.allowAnonymous||!!participant.name&&!!participant.organization);
+ const joined=!!participant&&(!!publicConsultation?.allowAnonymous||hasParticipantIdentity(participant));
  const canContribute=active&&(admin||joined);
  const visiblePoints=useMemo(()=>{const visible=admin&&!includeTests?points.filter(p=>!p.isTest):points;return admin&&selectedConsultation?visible.filter(p=>selectedConsultation==="legacy"?!p.consultationId:p.consultationId===selectedConsultation):visible;},[points,admin,selectedConsultation,includeTests]);
  const ownPoints=useMemo(()=>visiblePoints.filter(p=>p.mine),[visiblePoints]);
@@ -61,7 +62,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  const [properties,setProperties]=useState<{layer:Layer;features:any[]}|null>(null),[styleLoading,setStyleLoading]=useState("");
  const labelGroup=useRef<any>(null),refreshLabelsRef=useRef<()=>void>(()=>{});
  const container=useRef<HTMLDivElement>(null),map=useRef<any>(null),layerObjects=useRef<Record<string,any>>({}),layerData=useRef<Record<string,any>>({}),pointGroup=useRef<any>(null),draftMarker=useRef<any>(null),base=useRef<any>(null),addingRef=useRef(false),activeRef=useRef(false),publicProjectRef=useRef<Project|null>(null),timer=useRef<any>(null),mounted=useRef(true);
- const filtered=useMemo(()=>filter?visiblePoints.filter(p=>!admin&&!p.mine||p.category===filter):visiblePoints,[visiblePoints,filter,admin]);
+ const filtered=useMemo(()=>admin&&filter?visiblePoints.filter(p=>p.category===filter):visiblePoints,[visiblePoints,filter,admin]);
  function notify(message:string){setToast(message);clearTimeout(timer.current);timer.current=setTimeout(()=>setToast(""),4200)}
  function fail(error:any){setError(error?.message||"Erro inesperado.");}
  async function fetchProject(){const r=await api<{project:Project;layers:Layer[]}>("project",{map:mapId});if(mounted.current){setProject(r.project);setLayers(prev=>JSON.stringify(prev)===JSON.stringify(r.layers)?prev:r.layers);publicProjectRef.current=r.project;}return r;}
@@ -146,7 +147,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  },[ready,layers,hidden,mapId]);
  useEffect(()=>{
   if(!ready||!pointGroup.current)return;const L=window.L,g=pointGroup.current;g.clearLayers();
-  if(showPoints)for(const p of [...filtered].sort((a,b)=>Number(!!a.mine)-Number(!!b.mine))){const c=categoryInfo(p.category);const marker=L.circleMarker([p.lat,p.lng],{pane:"contributionPane",radius:!admin&&!p.mine?6:8,color:"#fff",weight:2,fillColor:admin||p.mine?(c?.color||"#575656"):"#999999",fillOpacity:admin||p.mine?1:.78});marker.bindPopup(()=>popup({Latitude:p.lat.toFixed(6),Longitude:p.lng.toFixed(6),...(admin?{"Consulta":p.consultationName??"Sem consulta","Participante":p.participantName??"Não identificado","Órgão":p.organization??""}:{"Contribuição":p.mine?"Minha contribuição":"Outro participante"})},c?.label||p.category));g.addLayer(marker);}
+  if(!admin||showPoints)for(const p of [...filtered].sort((a,b)=>Number(!!a.mine)-Number(!!b.mine))){const c=categoryInfo(p.category);const marker=L.circleMarker([p.lat,p.lng],{pane:"contributionPane",radius:!admin&&!p.mine?6:8,color:"#fff",weight:2,fillColor:admin||p.mine?(c?.color||"#575656"):"#999999",fillOpacity:admin||p.mine?1:.78});marker.bindPopup(()=>popup({Latitude:p.lat.toFixed(6),Longitude:p.lng.toFixed(6),...(admin?{"Consulta":p.consultationName??"Sem consulta","Participante":p.participantName||p.organization||"Não identificado","Órgão":p.organization??""}:{"Contribuição":p.mine?"Minha contribuição":"Outro participante"})},c?.label||p.category));g.addLayer(marker);}
   if(draftMarker.current)draftMarker.current.bringToFront();
  },[ready,filtered,showPoints,admin]);
  useEffect(()=>{
@@ -231,9 +232,9 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
         {!admin&&!joined&&publicConsultation&&active&&<p className="muted">Inicie a participação acima para cadastrar pontos.</p>}
         <div className="sectionhead"><h3>Contribuições</h3><span className="count">{visiblePoints.length}</span></div>{admin&&<label className="checkboxline"><input type="checkbox" checked={includeTests} onChange={e=>setIncludeTests(e.target.checked)}/> Incluir pontos de simulação</label>}{!admin&&<p className="other-points"><span className="dot" style={{background:"#999999"}}/> Outros participantes: {visiblePoints.length-ownPoints.length}</p>}
         {admin&&<div className="legend-list">{categories.filter(c=>(admin?visiblePoints:ownPoints).some(p=>p.category===c.id)||(!admin&&joined)).map(c=><button key={c.id} className={"legend-item "+(filter===c.id?"legend-active":"")} onClick={()=>setFilter(filter===c.id?"":c.id)} title={c.detail}><span className="dot" style={{background:c.color}}/><span>{c.label}</span><b>{(admin?visiblePoints:ownPoints).filter(p=>p.category===c.id).length}</b></button>)}</div>}
-        {filter&&<button className="textbutton" onClick={()=>setFilter("")}>Limpar filtro</button>}
-        <label className="checkboxline"><input type="checkbox" checked={showPoints} onChange={e=>setShowPoints(e.target.checked)}/> Mostrar pontos no mapa</label>
-        {admin&&<><div className="exportrow"><button className="secondary" onClick={()=>exportPoints("geojson")}>↓ GeoJSON</button><button className="secondary" onClick={()=>exportPoints("csv")}>↓ CSV</button></div><div className="point-list">{filtered.length?filtered.map(p=><div className="pointrow" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small><small>{p.isTest?"SIMULAÇÃO · ":""}{p.consultationName??"Sem consulta"} · {p.participantName||"Sem identificação"}</small></div></button><button className="iconbutton danger" title="Excluir contribuição" aria-label="Excluir contribuição" onClick={()=>deletePoint(p)}>×</button></div>):<p className="muted">Nenhuma contribuição cadastrada.</p>}</div></>}
+        {admin&&filter&&<button className="textbutton" onClick={()=>setFilter("")}>Limpar filtro</button>}
+        {admin&&<label className="checkboxline"><input type="checkbox" checked={showPoints} onChange={e=>setShowPoints(e.target.checked)}/> Mostrar pontos no mapa</label>}
+        {admin&&<><div className="exportrow"><button className="secondary" onClick={()=>exportPoints("geojson")}>↓ GeoJSON</button><button className="secondary" onClick={()=>exportPoints("csv")}>↓ CSV</button></div><div className="point-list">{filtered.length?filtered.map(p=><div className="pointrow" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small><small>{p.isTest?"SIMULAÇÃO · ":""}{p.consultationName??"Sem consulta"} · {p.participantName||p.organization||"Sem identificação"}</small></div></button><button className="iconbutton danger" title="Excluir contribuição" aria-label="Excluir contribuição" onClick={()=>deletePoint(p)}>×</button></div>):<p className="muted">Nenhuma contribuição cadastrada.</p>}</div></>}
         {!admin&&joined&&<><div className="sectionhead"><h3>Meus pontos</h3><span className="count">{ownPoints.length}</span></div><div className="point-list">{ownPoints.length?ownPoints.map(p=><div className="pointrow own-point" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small></div></button><div className="own-actions"><button className="secondary" disabled={!canContribute||busy} onClick={()=>editMine(p)}>Editar</button><button className="iconbutton danger" disabled={!canContribute||busy} aria-label="Excluir meu ponto" onClick={()=>deletePoint(p)}>×</button></div></div>):<p className="muted">Ainda não cadastraste pontos.</p>}</div></>}
       </section>}
       {((admin&&tab==="layers")||!admin)&&<section className="layerssection">

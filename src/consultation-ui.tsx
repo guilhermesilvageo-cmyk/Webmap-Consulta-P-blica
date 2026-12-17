@@ -1,6 +1,7 @@
 import {useState} from "react";
 import {post} from "./client-api";
 import type {Consultation,Participant} from "./types";
+import {hasParticipantIdentity} from "./participant-identity";
 export const formatDate=(date:string)=>date.split("-").reverse().join("/");
 export function ConsultationManager({mapId,consultations,selected,onSelect,onChange,onShare,onSimulate}:{mapId:string;consultations:Consultation[];selected:string;onSelect:(id:string)=>void;onChange:()=>Promise<void>;onShare:(id:string)=>void;onSimulate:(id:string)=>void}){
  const [editing,setEditing]=useState<string|null>(null),[name,setName]=useState(""),[municipality,setMunicipality]=useState(""),[eventDate,setEventDate]=useState(""),[allowAnonymous,setAllowAnonymous]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -28,18 +29,16 @@ export function ConsultationManager({mapId,consultations,selected,onSelect,onCha
  </section>
 }
 export function ParticipantIdentity({mapId,consultationId,participant,active,allowAnonymous,simulation,onChange}:{mapId:string;consultationId:string;participant:Participant|null;active:boolean;allowAnonymous:boolean;simulation:string;onChange:(p:Participant|null)=>void}){
- const [name,setName]=useState(""),[organization,setOrganization]=useState(""),[individual,setIndividual]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
- const joined=!!participant&&(allowAnonymous||!!participant.name&&!!participant.organization);
- async function join(anonymous:boolean){setBusy(true);setError("");try{const r=await post<{participant:Participant}>("participant-join",{mapId,consultationId,simulation,anonymous,name,organization:individual?"Participação individual":organization});onChange(r.participant)}catch(e:any){setError(e.message)}finally{setBusy(false)}}
- async function nextParticipant(){if(!confirm("Iniciar outra participação neste aparelho? Os pontos anteriores permanecerão no mapa, mas não poderão ser editados pela nova pessoa."))return;setBusy(true);try{await post("participant-leave",{mapId,consultationId,simulation});setName("");setOrganization("");setIndividual(false);onChange(null)}catch(e:any){setError(e.message)}finally{setBusy(false)}}
- if(joined)return <section className="identity-summary"><span>{participant?.name||"Participação anônima"}</span>{active&&<button className="textbutton" onClick={nextParticipant} disabled={busy}>Nova participação</button>}{error&&<div className="notice error">{error}</div>}</section>;
+ const [name,setName]=useState(""),[organization,setOrganization]=useState(""),[individual,setIndividual]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const joined=!!participant&&(allowAnonymous||hasParticipantIdentity(participant));
+ async function join(anonymous:boolean){setBusy(true);setError("");try{const r=await post<{participant:Participant}>("participant-join",{mapId,consultationId,simulation,anonymous,individual,name:individual&&!anonymous?name:"",organization:!individual&&!anonymous?organization:""});onChange(r.participant)}catch(e:any){setError(e.message)}finally{setBusy(false)}}
+ if(joined)return <section className="identity-summary"><span>{participant?.name||participant?.organization||"Participação anônima"}</span></section>;
  if(!active)return null;
  return <section className="identity-panel">
   <h3>Participar da consulta</h3>
   <form className="consultation-form" onSubmit={e=>{e.preventDefault();join(false)}}>
-   <label>Nome<input value={name} onChange={e=>setName(e.target.value)} maxLength={150} required autoComplete="name"/></label>
-   <label>Órgão ou instituição<input value={organization} onChange={e=>setOrganization(e.target.value)} maxLength={180} required={!individual} disabled={individual}/></label>
    <label className="checkboxline"><input type="checkbox" checked={individual} onChange={e=>setIndividual(e.target.checked)}/> Participação individual</label>
+   {individual?<label>Nome<input value={name} onChange={e=>setName(e.target.value)} maxLength={150} required autoComplete="name"/></label>:<label>Órgão ou instituição<input value={organization} onChange={e=>setOrganization(e.target.value)} maxLength={180} required autoComplete="organization"/></label>}
    <button className="primary wide" disabled={busy}>Participar</button>
    {allowAnonymous&&<button type="button" className="secondary wide" disabled={busy} onClick={()=>join(true)}>Não quero me identificar</button>}
    {error&&<div className="notice error" role="alert">{error}</div>}

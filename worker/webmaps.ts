@@ -5,6 +5,7 @@ import { maps, layers, points, consultations, participants } from "../db/schema"
 import { getConsultation, readParticipant, safeParticipant, generateCode, tokenHash, participantCookie, boundedText, validDate, uuid } from "./consultations";
 import { getOperator } from "./auth";
 import { categoryInfo } from "../src/categories";
+import { hasParticipantIdentity, INDIVIDUAL_ORGANIZATION } from "../src/participant-identity";
 import { normalizeStyle } from "../src/layer-style";
 import { isCompleteOrder } from "../src/layer-order";
 
@@ -107,12 +108,11 @@ export async function POST(request:Request,env:Env){
    const m={id:id(),owner:user.userId,name:title(b.name),description:descText(b.description),createdAt:now(),lat:-15.8,lng:-47.9,zoom:5,basemap:"street",active:1};
    await db.insert(maps).values(m);return json({project:safeMap(m)});
   }
-  if(["participant-join","participant-leave","add-point","edit-own-point","delete-own-point"].includes(action)){
+  if(["participant-join","add-point","edit-own-point","delete-own-point"].includes(action)){
    const map=await getMap(env,mapId);if(!map)return fail("WebMap não encontrado.",404);
    const c=await getConsultation(env,mapId,String(b.consultationId||""));if(!c)return fail("Use o QR Code da consulta pública.",404);
    const simulation=typeof b.simulation==="string"?b.simulation:"";
    if(simulation&&(!uuid(simulation)||!await ownerMap(request,env,mapId)))return fail("Simulação disponível apenas no editor.",403);
-   if(action==="participant-leave")return json({ok:true},200,participantCookie(c.id,"",simulation));
    if(!map.active||!c.active)return fail("A coleta desta consulta está encerrada.",403);
    let participant=await readParticipant(request,env,c.id,simulation);
    
@@ -122,8 +122,15 @@ export async function POST(request:Request,env:Env){
    if(action==="participant-join"){
     const anonymous=b.anonymous===true;
     if(anonymous&&!c.allowAnonymous)return fail("Esta consulta exige identificação.");
-    const name=anonymous?"":boundedText(b.name,150),organization=anonymous?"":boundedText(b.organization,180);
-    if(!anonymous&&(!name||!organization))return fail("Informe nome e órgão ou participação individual.");
+    // Keep the legacy name+organization payload valid during rollout.
+    const individual=b.individual===true, organizational=b.individual===false;
+    const name=anonymous||organizational?"":boundedText(b.name,150);
+    const organization=anonymous?"":individual?INDIVIDUAL_ORGANIZATION:boundedText(b.organization,180);
+    if(!anonymous){
+     if(individual&&!name)return fail("Informe o nome.");
+     if(organizational&&(!organization||organization===INDIVIDUAL_ORGANIZATION))return fail("Informe o órgão ou instituição.");
+     if(!individual&&!organizational&&(!name||!organization))return fail("Informe a identificação da participação.");
+    }
     if(participant){
      const [updated]=await db.update(participants).set({name,organization}).where(eq(participants.id,participant.id)).returning();
      return json({participant:safeParticipant(updated)});
@@ -134,7 +141,7 @@ export async function POST(request:Request,env:Env){
     return json({participant:safeParticipant(p)},201,participantCookie(c.id,code,simulation));
    }
    if(!participant&&!admin)return fail("Clique em Participar para iniciar.",401);
-   if(!admin&&!c.allowAnonymous&&(!participant?.name||!participant?.organization))return fail("Esta consulta exige identificação.",403);
+   if(!admin&&!c.allowAnonymous&&!hasParticipantIdentity(participant))return fail("Esta consulta exige identificação.",403);
    if(action==="add-point"){
     const p={id:id(),mapId,consultationId:c.id,participantId:admin?null:participant!.id,lat:b.lat,lng:b.lng,category:b.category,createdAt:now()};
     await db.insert(points).values(p);
