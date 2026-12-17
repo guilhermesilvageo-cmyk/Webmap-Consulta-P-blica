@@ -20,7 +20,7 @@ const title=(v:unknown)=>typeof v==="string"?v.trim().slice(0,100):"";
 const descText=(v:unknown)=>typeof v==="string"?v.trim().slice(0,500):"";
 const finite=(x:unknown,min:number,max:number):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=min&&x<=max;
 const safeColor=(v:unknown)=>typeof v==="string"&&/^#[0-9a-fA-F]{6}$/.test(v)?v:"#247d94";
-function safeMap(m:typeof maps.$inferSelect){const {owner,...rest}=m;return rest}
+function safeMap(m:typeof maps.$inferSelect){const {owner,...rest}=m;return {...rest,active:1}} // Legacy project status no longer affects consultations.
 async function getMap(env:Env,mapId:string){return (await getDb(env).select().from(maps).where(eq(maps.id,mapId)).limit(1))[0]}
 async function ownerMap(request:Request,env:Env,mapId:string){const user=await getOperator(request,env);const map=await getMap(env,mapId);return user&&map?.owner===user.userId?map:null}
 async function orderedLayers(env:Env,mapId:string){return getDb(env).select().from(layers).where(eq(layers.mapId,mapId)).orderBy(asc(layers.sortOrder),desc(layers.createdAt),asc(layers.id));}
@@ -141,7 +141,7 @@ export async function POST(request:Request,env:Env){
    const c=await getConsultation(env,mapId,String(b.consultationId||""));if(!c)return fail("Use o QR Code da consulta pública.",404);
    const simulation=typeof b.simulation==="string"?b.simulation:"";
    if(simulation&&(!uuid(simulation)||!await ownerMap(request,env,mapId)))return fail("Simulação disponível apenas no editor.",403);
-   if(!map.active||!c.active)return fail("A coleta desta consulta está encerrada.",403);
+   if(!c.active)return fail("A coleta desta consulta está encerrada.",403);
    let participant=await readParticipant(request,env,c.id,simulation);
    
    const admin=action==="add-point"&&b.view==="admin"&&!simulation&&!!await ownerMap(request,env,mapId);
@@ -244,7 +244,6 @@ export async function POST(request:Request,env:Env){
    if(typeof b.description==="string")changes.description=descText(b.description);
    if(finite(b.lat,-90,90)&&finite(b.lng,-180,180)&&finite(b.zoom,1,20)){changes.lat=b.lat;changes.lng=b.lng;changes.zoom=Math.round(b.zoom)}
    if(["street","light","satellite"].includes(b.basemap))changes.basemap=b.basemap;
-   if(b.active===0||b.active===1)changes.active=b.active;
    if(Object.keys(changes).length)await db.update(maps).set(changes).where(eq(maps.id,mapId));
    return json({project:safeMap((await getMap(env,mapId))!)});
   }
