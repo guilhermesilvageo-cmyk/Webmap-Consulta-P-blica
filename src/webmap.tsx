@@ -3,6 +3,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {api,post} from "./client-api";
 import {categories,categoryInfo} from "./categories";
 import type {Project,Layer,Point,Consultation,Participant} from "./types";
+import {exportRecords,serializeResults,type ResultsFormat} from "./results-export";
 import {ConsultationManager,ParticipantIdentity,formatDate} from "./consultation-ui";
 import {hasParticipantIdentity} from "./participant-identity";
 import {isTargetLayer,prepareTarget,targetWithinDistance,validTargetDistance,MAX_TARGET_DISTANCE_M,TARGET_UNAVAILABLE,targetTooFar,type PreparedTarget} from "./target-distance";
@@ -53,6 +54,7 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
  const [consultations,setConsultations]=useState<Consultation[]>([]),[selectedConsultation,setSelectedConsultation]=useState(""),[publicConsultation,setPublicConsultation]=useState<Consultation|null>(null),[participant,setParticipant]=useState<Participant|null>(null),[editingPoint,setEditingPoint]=useState<Point|null>(null),[shareConsultation,setShareConsultation]=useState("");
  const simulation=admin?"":new URLSearchParams(window.location.search).get("simular")||"";
  const [includeTests,setIncludeTests]=useState(false);
+ const [exportBusy,setExportBusy]=useState<ResultsFormat|null>(null);
  const [consultationBusy,setConsultationBusy]=useState(false);
  const [polygonLayerIds,setPolygonLayerIds]=useState<string[]>([]),[areaBusy,setAreaBusy]=useState(false);
  const areaCache=useRef<{id:string;area:StudyArea}|null>(null);
@@ -273,12 +275,20 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
   }catch(e){fail(e)}finally{setBusy(false)}
  }
  async function fitLayer(l:Layer){const o=layerObjects.current[l.id];if(o?.getBounds&&o.getBounds().isValid())map.current.fitBounds(o.getBounds(),{padding:[35,35],maxZoom:17});else notify("A extensão não está disponível para esta camada.")}
- function exportPoints(format:string){
-  const name=saveName((project?.name||"webmap")+(selected?"_"+selected.name:"")),records=visiblePoints;
-  const attrs=(p:Point)=>({id:p.id,uso_id:p.category,uso:categoryInfo(p.category)?.label||p.category,data_utc:p.createdAt,atualizado_utc:p.updatedAt??"",projeto:mapId,consulta_id:p.consultationId??"",consulta:p.consultationName??"",municipio:p.municipality??"",data_consulta:p.eventDate??"",participante_id:p.participantId??"",participante_nome:p.participantName??"",orgao:p.organization??"",simulacao:p.isTest?1:0});
-  if(format==="geojson"){const g={type:"FeatureCollection",features:records.map(p=>({type:"Feature",geometry:{type:"Point",coordinates:[p.lng,p.lat]},properties:attrs(p)}))};download(JSON.stringify(g,null,2),"application/geo+json",name+"_contribuicoes.geojson")}
-  else{const cols=["id","longitude","latitude","uso_id","uso","data_utc","atualizado_utc","projeto","consulta_id","consulta","municipio","data_consulta","participante_id","participante_nome","orgao","simulacao"];const esc=(v:any)=>{let s=String(v??"");if(typeof v==="string"&&/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const csv=[cols.join(";"),...records.map(p=>{const values:Record<string,any>={...attrs(p),longitude:p.lng,latitude:p.lat};return cols.map(c=>esc(values[c])).join(";")})].join("\r\n");download("\uFEFF"+csv,"text/csv;charset=utf-8",name+"_contribuicoes.csv")}
-  notify("Arquivo exportado.");
+ async function exportPoints(format:ResultsFormat){
+  if(!admin||exportBusy)return;
+  // Fetch a new, complete snapshot directly for this export, not the cached
+  // map markers. Capture the chosen scope at the moment the button is clicked.
+  const scope=selectedConsultation,tests=includeTests;
+  const name=saveName((project?.name||"webmap")+(selected?"_"+selected.name:""));
+  setExportBusy(format);setError("");
+  try{
+   const r=await api<{points:Point[]}>("points",{map:mapId,view:"admin",...(scope?{consultation:scope}:{})});
+   const records=exportRecords(r.points,scope,tests);
+   const file=serializeResults(format,records,mapId);
+   download(file.content,file.mime,name+"_contribuicoes."+file.extension);
+   notify(records.length+" "+(records.length===1?"contribuição exportada.":"contribuições exportadas."));
+  }catch(e){fail(e)}finally{setExportBusy(null)}
  }
  function openModal(v:"share"|"upload"|"settings"){setError("");setModal(v);if(v==="upload"){setFile(null);setLayerName("");setWmsUrl("");setWmsLayer("");setUploadType("file")}if(v==="settings"){setEditName(project?.name||"");setEditDesc(project?.description||"")}}
  async function copyLink(){try{await navigator.clipboard.writeText(publicUrl);notify("Link copiado!")}catch{const el=document.querySelector<HTMLInputElement>("#share-url");el?.select();try{document.execCommand("copy");notify("Link copiado!")}catch{notify("Selecione e copie o endereço.")}}}
@@ -308,17 +318,21 @@ export default function WebMap({mapId,admin,publicConsultationId=""}:{mapId:stri
       {admin&&tab==="consultations"&&<ConsultationManager mapId={mapId} consultations={consultations} selected={selectedConsultation} onSelect={selectConsultation} onChange={fetchConsultations} onShare={showConsultationQR} onSimulate={simulateParticipant} onToggle={toggleConsultation} onDelete={deleteConsultation} actionBusy={consultationBusy}/>}
       {!admin&&publicConsultation&&<ParticipantIdentity mapId={mapId} consultationId={publicConsultation.id} participant={participant} active={active} allowAnonymous={!!publicConsultation.allowAnonymous} simulation={simulation} onChange={onIdentityChange}/>}
       {((admin&&tab==="points")||!admin)&&<section className="contribute">
+        {admin&&<section className="results-export"><div className="sectionhead"><h3>Exportar resultados</h3></div><p className="muted">{selectedConsultation==="legacy"?"Todos os pontos anteriores sem consulta.":selectedConsultation?"Todos os participantes e categorias da consulta em exibição.":"Todos os participantes e categorias de todas as consultas."}</p>
+          <label className="checkboxline"><input type="checkbox" checked={includeTests} onChange={e=>setIncludeTests(e.target.checked)}/> Incluir pontos de simulação</label>
+          <div className="exportrow"><button className="secondary" disabled={!!exportBusy} onClick={()=>exportPoints("csv")}>{exportBusy==="csv"?"Exportando…":"↓ Baixar CSV"}</button><button className="secondary" disabled={!!exportBusy} onClick={()=>exportPoints("geojson")}>{exportBusy==="geojson"?"Exportando…":"↓ Baixar GeoJSON"}</button></div>
+        </section>}
         {canContribute&&<section className="contribution-categories"><div className="sectionhead"><h3>{editingPoint?"Alterar tipo de uso":"Selecione o tipo de uso"}</h3>{category&&<button className="textbutton" onClick={cancel} disabled={busy}>Cancelar</button>}</div>
           <div className="category-palette">{categories.map(c=><button type="button" key={c.id} className={"category-option"+(category===c.id?" chosen":"")} disabled={busy||!ready} onClick={()=>chooseCategory(c.id)} title={c.detail}><span className="category-pin" style={{background:c.color}}/><span>{c.label}</span>{category===c.id&&<span aria-label="Selecionado">✓</span>}</button>)}</div>
           {category&&<div className="category-instruction"><strong>{categoryInfo(category)?.label}</strong><small>{draft?"Ponto marcado. Salve no mapa.":"Clique no mapa para posicionar o ponto."}</small>{editingPoint&&draft&&<button className="secondary wide" disabled={busy} onClick={()=>{setDraft(null);setAdding(true);setTab("points")}}>Mover ponto</button>}</div>}
         </section>}
         {admin&&!selected&&<p className="muted">Selecione uma consulta para adicionar pontos.</p>}
         {!admin&&!joined&&publicConsultation&&active&&<p className="muted">Inicie a participação acima para cadastrar pontos.</p>}
-        <div className="sectionhead"><h3>Contribuições</h3><span className="count">{visiblePoints.length}</span></div>{admin&&<label className="checkboxline"><input type="checkbox" checked={includeTests} onChange={e=>setIncludeTests(e.target.checked)}/> Incluir pontos de simulação</label>}{!admin&&<p className="other-points"><span className="dot" style={{background:"#999999"}}/> Outros participantes: {visiblePoints.length-ownPoints.length}</p>}
+        <div className="sectionhead"><h3>Contribuições</h3><span className="count">{visiblePoints.length}</span></div>{!admin&&<p className="other-points"><span className="dot" style={{background:"#999999"}}/> Outros participantes: {visiblePoints.length-ownPoints.length}</p>}
         {admin&&<div className="legend-list">{categories.filter(c=>(admin?visiblePoints:ownPoints).some(p=>p.category===c.id)||(!admin&&joined)).map(c=><button key={c.id} className={"legend-item "+(filter===c.id?"legend-active":"")} onClick={()=>setFilter(filter===c.id?"":c.id)} title={c.detail}><span className="dot" style={{background:c.color}}/><span>{c.label}</span><b>{(admin?visiblePoints:ownPoints).filter(p=>p.category===c.id).length}</b></button>)}</div>}
         {admin&&filter&&<button className="textbutton" onClick={()=>setFilter("")}>Limpar filtro</button>}
         {admin&&<label className="checkboxline"><input type="checkbox" checked={showPoints} onChange={e=>setShowPoints(e.target.checked)}/> Mostrar pontos no mapa</label>}
-        {admin&&<><div className="exportrow"><button className="secondary" onClick={()=>exportPoints("geojson")}>↓ GeoJSON</button><button className="secondary" onClick={()=>exportPoints("csv")}>↓ CSV</button></div><div className="point-list">{filtered.length?filtered.map(p=><div className="pointrow" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small><small>{p.isTest?"SIMULAÇÃO · ":""}{p.consultationName??"Sem consulta"} · {p.participantName||p.organization||"Sem identificação"}</small></div></button><button className="iconbutton danger" title="Excluir contribuição" aria-label="Excluir contribuição" onClick={()=>deletePoint(p)}>×</button></div>):<p className="muted">Nenhuma contribuição cadastrada.</p>}</div></>}
+        {admin&&<><div className="point-list">{filtered.length?filtered.map(p=><div className="pointrow" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small><small>{p.isTest?"SIMULAÇÃO · ":""}{p.consultationName??"Sem consulta"} · {p.participantName||p.organization||"Sem identificação"}</small></div></button><button className="iconbutton danger" title="Excluir contribuição" aria-label="Excluir contribuição" onClick={()=>deletePoint(p)}>×</button></div>):<p className="muted">Nenhuma contribuição cadastrada.</p>}</div></>}
         {!admin&&joined&&<><div className="sectionhead"><h3>Meus pontos</h3><span className="count">{ownPoints.length}</span></div><div className="point-list">{ownPoints.length?ownPoints.map(p=><div className="pointrow own-point" key={p.id}><button className="pointfocus" onClick={()=>map.current?.setView([p.lat,p.lng],Math.max(map.current.getZoom(),15))}><span className="dot" style={{background:categoryInfo(p.category)?.color}}/><div><strong>{categoryInfo(p.category)?.label}</strong><small>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</small></div></button><div className="own-actions"><button className="secondary" disabled={!canContribute||busy} onClick={()=>editMine(p)}>Editar</button><button className="iconbutton danger" disabled={!canContribute||busy} aria-label="Excluir meu ponto" onClick={()=>deletePoint(p)}>×</button></div></div>):<p className="muted">Ainda não cadastraste pontos.</p>}</div></>}
       </section>}
       {((admin&&tab==="layers")||!admin)&&<section className="layerssection">
